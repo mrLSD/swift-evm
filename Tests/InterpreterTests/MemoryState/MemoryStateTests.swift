@@ -8,10 +8,12 @@ import Quick
 
 final class MockBackend: Backend {
     var accounts: [H160: BasicAccount] = [:]
+    var existsRequests: [H160] = []
     var basicRequests: [H160] = []
     var codes: [H160: [UInt8]] = [:]
     var codeHashes: [H160: H256] = [:]
     var codeRequests: [H160] = []
+    var onCodeRead: ((H160) -> Void)?
     var codeHashRequests: [H160] = []
     var hasCodeRequests: [H160] = []
     var storages: [H160: [H256: H256]] = [:]
@@ -74,7 +76,8 @@ final class MockBackend: Backend {
     }
 
     func exists(address: H160) -> Bool {
-        accounts[address] != nil
+        existsRequests.append(address)
+        return accounts[address] != nil
     }
 
     func basic(address: H160) -> BasicAccount {
@@ -87,6 +90,7 @@ final class MockBackend: Backend {
 
     func code(address: H160) -> [UInt8] {
         codeRequests.append(address)
+        onCodeRead?(address)
         if address == sender {
             return [10, 20, 30]
         }
@@ -138,6 +142,133 @@ final class MockBackend: Backend {
 final class MemoryStateSpec: QuickSpec {
     override class func spec() {
         describe("MemoryState") {
+            context("EIP-7702 authority code") {
+                let a = H160(from: [UInt8](repeating: 0x11, count: 20))
+                let b = H160(from: [UInt8](repeating: 0x22, count: 20))
+                let marker: [UInt8] = [0xef, 0x01, 0x00] + b.BYTES
+
+                it("returns ordinary and malformed designation bytes without caching") {
+                    let codes: [[UInt8]] = [[0x60, 0x01], [], Array(marker.dropLast()), marker + [0], [0xef, 0x01, 0x01] + b.BYTES]
+                    for code in codes {
+                        let backend = MockBackend()
+                        backend.codes[a] = code
+                        let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Berlin)
+                        guard case .Code(let bytes) = state.authorityCode(a) else {
+                            fail("Expected own code for \(code)")
+                            continue
+                        }
+                        expect(bytes).to(equal(code))
+                        expect(backend.codeRequests).to(equal([a]))
+                        expect(state.getAuthorityTargetRecursive(authority: a)).to(beNil())
+                        expect(state.getAuthorityTarget(authority: a)).to(beNil())
+                    }
+                }
+
+                it("caches a delegate and reuses it in the same and child substates") {
+                    let backend = MockBackend()
+                    backend.codes[a] = marker
+                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Berlin)
+                    for child in [false, false, true] {
+                        if child {
+                            state.enter(gasLimit: 100, isStatic: false)
+                        }
+                        guard case .Delegated(let target) = state.authorityCode(a) else {
+                            fail("Expected delegated code")
+                            continue
+                        }
+                        expect(target).to(equal(b))
+                        expect(backend.codeRequests).to(equal([a]))
+                        expect(state.getAuthorityTargetRecursive(authority: a)).to(equal(b))
+                    }
+                }
+
+                it("resolves the delegate twice with one backend read and no access journal") {
+                    let backend = MockBackend()
+                    backend.codes[a] = marker
+                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Frontier)
+                    for _ in 0 ..< 2 {
+                        guard case .Delegated(let target) = state.authorityCode(a) else {
+                            fail("Expected delegated code")
+                            continue
+                        }
+                        expect(target).to(equal(b))
+                        expect(state.metadata.accessedData()).to(beNil())
+                    }
+                    expect(backend.codeRequests).to(equal([a]))
+                }
+
+                it("inherits the cached target through a touch and masks it after a different code write") {
+                    let c = H160(from: [UInt8](repeating: 0x33, count: 20))
+                    let backend = MockBackend()
+                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Prague)
+                    state.setCode(address: a, code: marker)
+                    expect(state.getAuthorityTarget(authority: a)).to(equal(b))
+                    state.enter(gasLimit: 0, isStatic: false)
+                    state.touch(address: a)
+
+                    expect(state.getAuthorityTargetRecursive(authority: a)).to(equal(b))
+                    state.setCode(address: a, code: [0xef, 0x01, 0x00] + c.BYTES)
+                    expect(state.getAuthorityTargetRecursive(authority: a)).to(beNil())
+                    expect(state.parent?.getAuthorityTargetRecursive(authority: a)).to(equal(b))
+                    expect(state.getAuthorityTarget(authority: a)).to(equal(c))
+                    expect(state.getAuthorityTargetRecursive(authority: a)).to(equal(c))
+                    expect(backend.codeRequests).to(beEmpty())
+                }
+
+                it("uses code written in the parent when the child inherits a stale delegation target") {
+                    let backend = MockBackend()
+                    let ownCode: [UInt8] = [0x60, 0x0a]
+                    backend.codes[a] = marker
+                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Prague)
+                    expect(state.getAuthorityTarget(authority: a)).to(equal(b))
+
+                    state.enter(gasLimit: 0, isStatic: false)
+                    state.setCode(address: a, code: ownCode)
+                    state.enter(gasLimit: 0, isStatic: false)
+
+                    expect(state.getAuthorityTargetRecursive(authority: a)).to(beNil())
+                    expect(state.getAuthorityTarget(authority: a)).to(beNil())
+                    let executor = Executor(state: state, hardFork: .Prague)
+                    expect(executor.authorityCode(codeAddress: a)).to(equal(ownCode))
+                    expect(state.isCold(b)).to(beTrue())
+                }
+
+                it("validates the inherited target against the nearest code across nested writes") {
+                    let c = H160(from: [UInt8](repeating: 0x33, count: 20))
+                    let backend = MockBackend()
+                    backend.codes[a] = marker
+                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Prague)
+                    expect(state.getAuthorityTarget(authority: a)).to(equal(b))
+
+                    state.enter(gasLimit: 0, isStatic: false)
+                    state.setCode(address: a, code: [0xef, 0x01, 0x00] + c.BYTES)
+                    state.enter(gasLimit: 0, isStatic: false)
+                    state.setCode(address: a, code: marker)
+                    expect(state.getAuthorityTargetRecursive(authority: a)).to(equal(b))
+
+                    state.exitRevert()
+                    state.exitCommit()
+                    expect(state.getAuthorityTargetRecursive(authority: a)).to(beNil())
+                    expect(state.getAuthorityTarget(authority: a)).to(equal(c))
+                    expect(backend.codeRequests).to(equal([a]))
+                }
+
+                it("prefers local code, including empty code, to the backend") {
+                    for code: [UInt8] in [[], [0x60, 0x03]] {
+                        let backend = MockBackend()
+                        backend.codes[a] = marker
+                        let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Berlin)
+                        state.setCode(address: a, code: code)
+                        guard case .Code(let bytes) = state.authorityCode(a) else {
+                            fail("Expected local own code")
+                            continue
+                        }
+                        expect(bytes).to(equal(code))
+                        expect(backend.codeRequests).to(beEmpty())
+                    }
+                }
+            }
+
             context("Read-only backend access") {
                 it("does not journal reads of existing or absent accounts, even across committed substates") {
                     let backend = MockBackend()
@@ -518,6 +649,17 @@ final class MemoryStateSpec: QuickSpec {
                     expect(backend.basic(address: backend.sender).balance).to(equal(U256(from: 3003)))
                 }
 
+                it("withdraws the entire balance") {
+                    for fork in HardFork.allCases {
+                        let backend = MockBackend()
+                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: fork)
+
+                        let result = state.withdraw(address: backend.sender, value: U256(from: 3003))
+                        expect(result).to(beSuccess(), description: "\(fork)")
+                        expect(state.basic(address: backend.sender).balance).to(equal(.ZERO), description: "\(fork)")
+                    }
+                }
+
                 it("withdraw with OutOfFunds") {
                     let backend = MockBackend()
                     let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
@@ -569,23 +711,23 @@ final class MemoryStateSpec: QuickSpec {
                     expect(backend.basic(address: backend.sender).nonce).to(equal(UInt64(10)))
                 }
 
-                it("Increment nonce with overflow for current state") {
-                    let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
+                it("increments nonce to its maximum and rejects the next increment") {
+                    for fork in HardFork.allCases {
+                        let backend = MockBackend()
+                        let account = BasicAccount(balance: U256(from: 3003), nonce: UInt64.max - 1)
+                        backend.accounts[backend.address1] = account
+                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: fork)
 
-                    let acc = state.getAccountAndTouch(backend.sender)
-                    expect(acc.basic.nonce).to(equal(UInt64(10)))
+                        let last = state.incNonce(address: backend.address1)
+                        expect(last).to(beSuccess(), description: "\(fork)")
+                        expect(state.basic(address: backend.address1).nonce).to(equal(UInt64.max), description: "\(fork)")
 
-                    // Force nonce to max value to test overflow
-                    state.accounts[backend.sender]?.basic.nonce = UInt64.max
-
-                    let res = state.incNonce(address: backend.sender)
-                    expect(res).to(beFailure { error in expect(error).to(equal(.MaxNonce)) })
-
-                    expect(state.basic(address: backend.sender).balance).to(equal(U256(from: 3003)))
-                    expect(backend.basic(address: backend.sender).balance).to(equal(U256(from: 3003)))
-                    expect(state.basic(address: backend.sender).nonce).to(equal(UInt64.max))
-                    expect(backend.basic(address: backend.sender).nonce).to(equal(UInt64(10)))
+                        let overflow = state.incNonce(address: backend.address1)
+                        expect(overflow).to(beFailure { error in expect(error).to(equal(.MaxNonce)) }, description: "\(fork)")
+                        expect(state.basic(address: backend.address1).nonce).to(equal(UInt64.max), description: "\(fork)")
+                        expect(state.basic(address: backend.address1).balance).to(equal(account.balance), description: "\(fork)")
+                        expect(backend.basic(address: backend.address1)).to(equal(account), description: "\(fork)")
+                    }
                 }
 
                 it("Account code for current state") {
@@ -916,6 +1058,20 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.basic(address: backend.sender).balance).to(equal(U256(from: 3003)))
                 }
 
+                it("transfers the entire balance to a funded recipient") {
+                    for fork in HardFork.allCases {
+                        let backend = MockBackend()
+                        backend.accounts[backend.address1] = BasicAccount(balance: U256(from: 17), nonce: 0)
+                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: fork)
+                        let transfer = Transfer(source: backend.sender, target: backend.address1, value: U256(from: 3003))
+
+                        let result = state.transfer(transfer: transfer)
+                        expect(result).to(beSuccess(), description: "\(fork)")
+                        expect(state.basic(address: backend.sender).balance).to(equal(.ZERO), description: "\(fork)")
+                        expect(state.basic(address: backend.address1).balance).to(equal(U256(from: 3020)), description: "\(fork)")
+                    }
+                }
+
                 it("Successful transfer") {
                     let backend = MockBackend()
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
@@ -937,22 +1093,122 @@ final class MemoryStateSpec: QuickSpec {
                 let abc = try! H256.fromString(hex: "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45").get()
                 let stop = try! H256.fromString(hex: "bc36789e7a1e281436464229828f817d6612f7b477d66591ff96a9e064bcc98a").get()
 
+                it("loads each backend field on demand and caches empty results per address") {
+                    for fork in HardFork.allCases {
+                        let backend = MockBackend()
+                        let absent = H160.ZERO
+                        backend.codes[address] = [0x00]
+                        backend.codeHashes[address] = stop
+
+                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        expect(state.codeHash(address: address)).to(equal(stop))
+                        expect(state.code(address: absent)).to(equal([]))
+                        expect(backend.codeRequests).to(equal([absent]))
+                        expect(backend.codeHashRequests).to(equal([address]))
+
+                        for _ in 0 ..< 2 {
+                            expect(state.code(address: address)).to(equal([0x00]))
+                            expect(state.codeHash(address: address)).to(equal(stop))
+                            expect(state.codeHash(address: absent)).to(equal(.KECCAK_EMPTY))
+                            expect(state.code(address: absent)).to(equal([]))
+                        }
+
+                        expect(backend.codeRequests).to(equal([absent, address]))
+                        expect(backend.codeHashRequests).to(equal([address, absent]))
+                        expect(backend.basicRequests).to(beEmpty())
+                        expect(backend.hasCodeRequests).to(beEmpty())
+                        expect(state.accounts).to(beEmpty())
+                        expect(state.exists(address: absent)).to(beFalse())
+                        expect(state.isCold(address)).to(beTrue())
+                        expect(state.isCold(absent)).to(beTrue())
+                    }
+                }
+
+                it("shares backend reads across frames while code overrides follow the journal") {
+                    for exit in 0 ... 2 {
+                        let backend = MockBackend()
+                        backend.codes[address] = [0x00]
+                        backend.codeHashes[address] = stop
+                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: .Berlin)
+                        state.enter(gasLimit: 0, isStatic: false)
+                        expect(state.code(address: address)).to(equal([0x00]))
+                        expect(state.parent?.codeHash(address: address)).to(equal(stop))
+
+                        state.enter(gasLimit: 0, isStatic: false)
+                        expect(state.parent?.code(address: address)).to(equal([0x00]))
+                        expect(state.codeHash(address: address)).to(equal(stop))
+
+                        state.metadata.accessAddress(address)
+                        state.setCode(address: address, code: [])
+                        expect(state.hasCode(address: address)).to(beFalse())
+                        expect(state.isEmpty(address: address)).to(beTrue())
+                        expect(state.code(address: address)).to(equal([]))
+                        expect(state.codeHash(address: address)).to(equal(.KECCAK_EMPTY))
+                        expect(state.parent?.code(address: address)).to(equal([0x00]))
+                        expect(state.parent?.codeHash(address: address)).to(equal(stop))
+
+                        switch exit {
+                        case 0: state.exitCommit()
+                        case 1: state.exitRevert()
+                        default: state.exitDiscard()
+                        }
+
+                        expect(state.code(address: address)).to(equal(exit == 0 ? [] : [0x00]))
+                        expect(state.codeHash(address: address)).to(equal(exit == 0 ? .KECCAK_EMPTY : stop))
+                        expect(state.hasCode(address: address)).to(equal(exit != 0))
+                        expect(state.isEmpty(address: address)).to(equal(exit == 0))
+                        expect(backend.hasCodeRequests).to(beEmpty())
+                        expect(state.isCold(address)).to(equal(exit != 0))
+
+                        state.exitRevert()
+                        state.enter(gasLimit: 0, isStatic: true)
+                        expect(state.code(address: address)).to(equal([0x00]))
+                        expect(state.codeHash(address: address)).to(equal(stop))
+                        expect(state.isCold(address)).to(beTrue())
+                        expect(backend.codeRequests).to(equal([address]))
+                        expect(backend.codeHashRequests).to(equal([address]))
+
+                        state.exitDiscard()
+                    }
+                }
+
+                it("reads a fresh backend snapshot for each root state") {
+                    let backend = MockBackend()
+                    do {
+                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: .Frontier)
+                        expect(state.code(address: address)).to(equal([]))
+                        expect(state.codeHash(address: address)).to(equal(.KECCAK_EMPTY))
+                    }
+
+                    backend.codes[address] = [0x00]
+                    backend.codeHashes[address] = stop
+
+                    let metadata = MemoryState.Metadata(gasometer: Gas(limit: 0), hardFork: .Frontier)
+                    let next = MemoryState(metadata: metadata, backend: backend)
+                    expect(next.code(address: address)).to(equal([0x00]))
+                    expect(next.codeHash(address: address)).to(equal(stop))
+                    expect(backend.codeRequests).to(equal([address, address]))
+                    expect(backend.codeHashRequests).to(equal([address, address]))
+                }
+
                 it("serves a contract's backend hash without loading code or journaling reads") {
                     let backend = MockBackend()
                     backend.accounts[address] = BasicAccount(balance: .ZERO, nonce: 1)
                     backend.codeHashes[address] = abc
                     backend.codes[address] = [0xfe]
+
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
                     state.enter(gasLimit: 1000, isStatic: true)
                     expect(state.codeHash(address: address)).to(equal(abc))
                     expect(backend.basicRequests).to(beEmpty())
                     expect(state.isEmpty(address: address)).to(beFalse())
-                    expect(backend.basicRequests).to(equal([address]))
+                    expect(backend.basicRequests).to(beEmpty())
                     expect(backend.codeHashRequests).to(equal([address]))
                     expect(backend.hasCodeRequests).to(beEmpty())
                     expect(backend.codeRequests).to(beEmpty())
                     expect(state.accounts).to(beEmpty())
                     expect(state.parent?.accounts).to(beEmpty())
+
                     state.exitCommit()
                     expect(state.accounts).to(beEmpty())
                 }
@@ -960,18 +1216,21 @@ final class MemoryStateSpec: QuickSpec {
                 it("decides emptiness from balance and nonce before asking the backend whether it has code") {
                     for known in [false, true] {
                         for (balance, nonce, empty) in [
-                            (UInt64(0), UInt64(0), true), (1, 0, false), (0, 1, false), (UInt64.max, UInt64.max, false)
+                            (UInt64(0), UInt64(0), true), (1, 0, false), (0, 1, false), (UInt64.max, UInt64.max, false),
                         ] {
                             let backend = MockBackend()
                             backend.codeHashes[address] = .KECCAK_EMPTY
                             backend.storages[address] = [.ZERO: .MAX]
+
                             let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
                             let basic = BasicAccount(balance: U256(from: balance), nonce: nonce)
+
                             if known {
                                 state.accounts[address] = StateAccount(basic: basic, code: nil, reset: false)
                             } else {
                                 backend.accounts[address] = basic
                             }
+
                             let detail = "known \(known), balance \(balance), nonce \(nonce)"
                             expect(state.isEmpty(address: address)).to(equal(empty), description: detail)
                             expect(backend.basicRequests).to(equal(known ? [] : [address]), description: detail)
@@ -988,6 +1247,7 @@ final class MemoryStateSpec: QuickSpec {
                         let backend = MockBackend()
                         // The backend disagrees on purpose: only the code set locally may decide.
                         backend.codes[address] = code.isEmpty ? [0x00] : []
+
                         let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
                         state.setCode(address: address, code: code)
                         let detail = "code \(code)"
@@ -1000,21 +1260,61 @@ final class MemoryStateSpec: QuickSpec {
                     }
                 }
 
-                it("reports code from the local hash and asks the backend only for accounts without local code") {
+                it("uses previously read bytecode or its hash to decide code presence and emptiness") {
+                    for (readHash, touched) in [(false, false), (false, true), (true, false), (true, true)] {
+                        for (code, basic, hasCode, empty) in [
+                            ([UInt8(0x00)], BasicAccount.default, true, false),
+                            ([], .default, false, true),
+                            ([], BasicAccount(balance: U256(from: 1), nonce: 0), false, false),
+                            ([], BasicAccount(balance: .ZERO, nonce: 1), false, false),
+                        ] {
+                            let backend = MockBackend()
+                            backend.accounts[address] = basic
+                            backend.codes[address] = code
+                            backend.codeHashes[address] = hasCode ? stop : .KECCAK_EMPTY
+                            let state = MemoryState(gasLimit: 0, backend: backend, hardFork: .Prague)
+
+                            if readHash {
+                                _ = state.codeHash(address: address)
+                            } else {
+                                _ = state.code(address: address)
+                            }
+
+                            if touched {
+                                state.touch(address: address)
+                                expect(backend.basicRequests).to(equal([address]))
+                            }
+
+                            expect(state.hasCode(address: address)).to(equal(hasCode))
+                            expect(state.isEmpty(address: address)).to(equal(empty))
+                            expect(backend.hasCodeRequests).to(beEmpty())
+                            expect(backend.basicRequests).to(equal(touched || !hasCode ? [address] : []))
+                            expect(backend.codeRequests).to(equal(readHash ? [] : [address]))
+                            expect(backend.codeHashRequests).to(equal(readHash ? [address] : []))
+                        }
+                    }
+                }
+
+                it("reports local code and falls back to the backend on a cache miss") {
                     let backend = MockBackend()
                     backend.codes[address] = [0x00]
+
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
                     expect(state.hasCode(address: address)).to(beTrue())
+
                     state.touch(address: address)
                     expect(state.hasCode(address: address)).to(beTrue())
                     expect(backend.hasCodeRequests).to(equal([address, address]))
 
                     state.setCode(address: address, code: [])
                     expect(state.hasCode(address: address)).to(beFalse())
+
                     state.setCode(address: address, code: [0x61, 0x62, 0x63])
                     expect(state.hasCode(address: address)).to(beTrue())
+
                     state.enter(gasLimit: 1000, isStatic: false)
                     expect(state.hasCode(address: address)).to(beTrue())
+
                     state.exitDiscard()
                     expect(backend.hasCodeRequests).to(equal([address, address]))
                     expect(backend.codeHashRequests).to(beEmpty())
@@ -1024,8 +1324,10 @@ final class MemoryStateSpec: QuickSpec {
                 it("hashes local code once and handles removal without stale backend hashes") {
                     let backend = MockBackend()
                     backend.codeHashes[address] = stop
+
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
                     state.setCode(address: address, code: [0x61, 0x62, 0x63])
+
                     expect(state.accounts[address]?.codeHash).to(equal(abc))
                     expect(state.codeHash(address: address)).to(equal(abc))
                     expect(state.isEmpty(address: address)).to(beFalse())
@@ -1045,20 +1347,24 @@ final class MemoryStateSpec: QuickSpec {
                     for exit in 0 ... 2 {
                         let backend = MockBackend()
                         backend.codeHashes[address] = .KECCAK_EMPTY
+
                         let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
                         state.setCode(address: address, code: [0x61, 0x62, 0x63])
                         state.enter(gasLimit: 1000, isStatic: false)
+
                         expect(state.codeHash(address: address)).to(equal(abc))
                         expect(state.incNonce(address: address)).to(beSuccess())
                         expect(state.codeHash(address: address)).to(equal(abc))
 
                         state.setCode(address: address, code: [0x00])
                         expect(state.codeHash(address: address)).to(equal(stop))
+
                         switch exit {
                         case 0: state.exitCommit()
                         case 1: state.exitRevert()
                         default: state.exitDiscard()
                         }
+
                         expect(state.codeHash(address: address)).to(equal(exit == 0 ? stop : abc))
                         expect(backend.codeHashRequests).to(beEmpty())
                         expect(backend.codeRequests).to(beEmpty())
@@ -1069,6 +1375,7 @@ final class MemoryStateSpec: QuickSpec {
                     let backend = MockBackend()
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
                     expect(state.isEmpty(address: address)).to(beTrue())
+
                     state.enter(gasLimit: 1000, isStatic: false)
                     state.setCode(address: address, code: [0x00])
                     state.setCreated(address: address)
@@ -1076,10 +1383,11 @@ final class MemoryStateSpec: QuickSpec {
 
                     expect(state.codeHash(address: address)).to(equal(stop))
                     expect(state.isEmpty(address: address)).to(beFalse())
+
                     state.exitRevert()
                     expect(state.codeHash(address: address)).to(equal(.KECCAK_EMPTY))
                     expect(state.isEmpty(address: address)).to(beTrue())
-                    expect(backend.hasCodeRequests).to(equal([address, address]))
+                    expect(backend.hasCodeRequests).to(equal([address]))
                     expect(backend.codeHashRequests).to(equal([address]))
                     expect(backend.codeRequests).to(beEmpty())
                     expect(state.accounts).to(beEmpty())
@@ -1364,6 +1672,124 @@ final class MemoryStateSpec: QuickSpec {
                 let val2 = H256(from: [UInt8](repeating: 0xbb, count: 32))
                 let val3 = H256(from: [UInt8](repeating: 0xcc, count: 32))
 
+                it("reads the grandparent's balance and account flags through an untouched parent") {
+                    for fork in HardFork.allCases {
+                        let backend = MockBackend()
+                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        state.deposit(address: backend.sender, value: U256(from: 1000))
+                        state.setCreated(address: addr1)
+                        state.setDeleted(address: addr2)
+
+                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(gasLimit: 0, isStatic: false)
+
+                        expect(state.basic(address: backend.sender).balance).to(equal(U256(from: 4003)))
+                        expect(backend.basicRequests).to(equal([backend.sender]))
+                        expect(state.isCreated(addr1)).to(beTrue())
+                        expect(state.isDeleted(addr1)).to(beFalse())
+                        expect(state.isDeleted(addr2)).to(beTrue())
+                        expect(state.isCreated(addr2)).to(beFalse())
+                    }
+                }
+
+                it("inherits the grandparent's warm address and exact storage slot from Berlin") {
+                    let preBerlin = HardFork.allCases.prefix(while: { $0 != .Berlin })
+                    for fork in HardFork.allCases {
+                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        state.metadata.accessAddress(addr1)
+                        state.metadata.accessStorage(address: addr2, key: key1)
+
+                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(gasLimit: 0, isStatic: false)
+
+                        expect(state.isCold(addr1)).to(equal(preBerlin.contains(fork)))
+                        expect(state.isCold(addr2)).to(beTrue())
+                        expect(state.isStorageCold(address: addr2, key: key1)).to(equal(preBerlin.contains(fork)))
+                        expect(state.isStorageCold(address: addr1, key: key1)).to(beTrue())
+                        expect(state.isStorageCold(address: addr2, key: key2)).to(beTrue())
+                    }
+                }
+
+                it("inherits a transient slot through an empty parent and after the parent writes a different key") {
+                    for fork in HardFork.allCases.drop(while: { $0 != .Cancun }) {
+                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        state.setTStorage(address: addr1, key: key1, value: val1)
+                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(gasLimit: 0, isStatic: false)
+
+                        expect(state.getTStorage(address: addr1, key: key1)).to(equal(val1))
+                        expect(state.getTStorage(address: addr1, key: key2)).to(equal(H256.ZERO))
+
+                        state.exitRevert()
+                        state.setTStorage(address: addr1, key: key2, value: val2)
+                        state.enter(gasLimit: 0, isStatic: false)
+
+                        expect(state.getTStorage(address: addr1, key: key1)).to(equal(val1), description: "\(fork)")
+                        expect(state.getTStorage(address: addr1, key: key2)).to(equal(val2), description: "\(fork)")
+                    }
+                }
+
+                it("uses the grandparent's cached delegation through an untouched parent") {
+                    for fork in HardFork.allCases.drop(while: { $0 != .Prague }) {
+                        let backend = MockBackend()
+                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        state.metadata.addAuthority(authority: addr1, address: addr2)
+                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(gasLimit: 0, isStatic: false)
+
+                        expect(state.getAuthorityTarget(authority: addr1)).to(equal(addr2))
+                        expect(backend.codeRequests).to(beEmpty())
+                    }
+                }
+
+                it("reads the nearest values and rolls back an inner commit when the outer frame reverts") {
+                    for fork in HardFork.allCases.drop(while: { $0 != .Prague }) {
+                        let backend = MockBackend()
+                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        let authority = backend.coinBase
+                        state.deposit(address: addr1, value: U256(from: 10))
+                        state.setTStorage(address: addr1, key: key1, value: val1)
+                        state.metadata.addAuthority(authority: authority, address: addr1)
+
+                        state.enter(gasLimit: 0, isStatic: false)
+                        state.deposit(address: addr1, value: U256(from: 20))
+                        state.setTStorage(address: addr1, key: key1, value: val2)
+                        state.metadata.addAuthority(authority: authority, address: addr2)
+
+                        state.enter(gasLimit: 0, isStatic: false)
+                        expect(state.basic(address: addr1).balance).to(equal(U256(from: 30)))
+                        expect(state.getTStorage(address: addr1, key: key1)).to(equal(val2))
+                        expect(state.getAuthorityTarget(authority: authority)).to(equal(addr2))
+
+                        state.deposit(address: addr1, value: U256(from: 40))
+                        state.setTStorage(address: addr1, key: key1, value: .ZERO)
+                        state.metadata.addAuthority(authority: authority, address: backend.sender)
+                        state.metadata.accessAddress(addr1)
+                        state.metadata.accessStorage(address: addr2, key: key2)
+                        state.setCreated(address: addr1)
+                        state.setDeleted(address: addr2)
+                        state.exitCommit()
+
+                        expect(state.basic(address: addr1).balance).to(equal(U256(from: 70)))
+                        expect(state.getTStorage(address: addr1, key: key1)).to(equal(H256.ZERO))
+                        expect(state.getAuthorityTarget(authority: authority)).to(equal(backend.sender))
+                        expect(state.isCold(addr1)).to(beFalse())
+                        expect(state.isStorageCold(address: addr2, key: key2)).to(beFalse())
+                        expect(state.isCreated(addr1)).to(beTrue())
+                        expect(state.isDeleted(addr2)).to(beTrue())
+
+                        state.exitRevert()
+
+                        expect(state.basic(address: addr1).balance).to(equal(U256(from: 10)))
+                        expect(state.getTStorage(address: addr1, key: key1)).to(equal(val1))
+                        expect(state.getAuthorityTarget(authority: authority)).to(equal(addr1))
+                        expect(state.isCold(addr1)).to(beTrue())
+                        expect(state.isStorageCold(address: addr2, key: key2)).to(beTrue())
+                        expect(state.isCreated(addr1)).to(beFalse())
+                        expect(state.isDeleted(addr2)).to(beFalse())
+                    }
+                }
+
                 it("should swap state correctly on enter") {
                     let backend = MockBackend()
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
@@ -1389,6 +1815,53 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.parent).to(beNil())
                     expect(state.logs.count).to(equal(1))
                     expect(state.isCreated(addr2)).to(beTrue())
+                }
+
+                let exits: [(name: String, apply: @Sendable (MemoryState) -> Void, remaining: UInt64, refund: Int64, keepsChild: Bool)] = [
+                    ("exitCommit", { $0.exitCommit() }, 900, 35, true),
+                    ("exitRevert", { $0.exitRevert() }, 900, 10, false),
+                    ("exitDiscard", { $0.exitDiscard() }, 600, 10, false),
+                ]
+                for exit in exits {
+                    it("preserves the correct gas, refund, warm entries and deletions after \(exit.name)") {
+                        let journalForks = HardFork.allCases.drop(while: { $0 != .Berlin })
+                        for fork in HardFork.allCases {
+                            let detail = "fork \(fork)"
+                            var parentGas = Gas(limit: 1000)
+                            parentGas.recordRefund(refund: 10)
+                            let parent = MemoryState.Metadata(gasometer: parentGas, hardFork: fork)
+                            let state = MemoryState(metadata: parent, backend: MockBackend())
+                            state.metadata.accessAddress(addr1)
+                            state.metadata.accessStorage(address: addr1, key: key1)
+                            state.setDeleted(address: addr1)
+
+                            let reserved = state.metadata.calcGasLimitAndRecord(targetGas: 400)
+                            state.enter(gasLimit: reserved, isStatic: false)
+                            var childGas = state.metadata.gasometer
+                            _ = childGas.recordCost(cost: 100)
+                            childGas.recordRefund(refund: 25)
+                            state.metadata = MemoryState.Metadata(
+                                gasometer: childGas, isStatic: state.metadata.isStatic,
+                                depth: state.metadata.depth, accessed: state.metadata.accessedData()
+                            )
+                            state.metadata.accessAddress(addr2)
+                            state.metadata.accessStorage(address: addr1, key: key2)
+                            state.setDeleted(address: addr2)
+
+                            exit.apply(state)
+
+                            let hasJournal = journalForks.contains(fork)
+                            expect(state.parent).to(beNil(), description: detail)
+                            expect(state.metadata.gasometer.remaining).to(equal(exit.remaining), description: detail)
+                            expect(state.metadata.gasometer.refunded).to(equal(exit.refund), description: detail)
+                            expect(state.isCold(addr1)).to(equal(!hasJournal), description: detail)
+                            expect(state.isCold(addr2)).to(equal(!(hasJournal && exit.keepsChild)), description: detail)
+                            expect(state.isStorageCold(address: addr1, key: key1)).to(equal(!hasJournal), description: detail)
+                            expect(state.isStorageCold(address: addr1, key: key2)).to(equal(!(hasJournal && exit.keepsChild)), description: detail)
+                            expect(state.isDeleted(addr1)).to(beTrue(), description: detail)
+                            expect(state.isDeleted(addr2)).to(equal(exit.keepsChild), description: detail)
+                        }
+                    }
                 }
 
                 it("should merge accounts, storages, tstorages on exitCommit and clear storages for reset accounts") {
