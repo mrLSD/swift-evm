@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-11-29
+
+This release fixes a crash when parsing malformed Unicode input with `fromString(hex:)` on `U128`, `U256`, `U512` and `I256`. The parser now measures input length in UTF-8 bytes.
+
+### Changed
+- **Integer hex parsing.** After stripping an optional `0x` or `0X` byte prefix, the parser checks the UTF-8 byte count before decoding any digits. Inputs over the type's limit (32 bytes for `U128`, 64 for `U256` and `I256`, 128 for `U512`) return `InvalidStringLength` even if they contain invalid characters. ASCII hex digits are decoded directly from bytes. An odd number of digits still implies a leading zero, and empty or prefix-only input still yields zero ([#130]).
+
+### Fixed
+- **Unicode error reporting.** A leading combining mark can join the padding zero into a single Swift character. The parser now returns `InvalidHexCharacter` with the offending text for such inputs within the byte limit. It also recognizes either prefix when a combining mark immediately follows the `x` or `X` ([#130]).
+
+### Tests
+- **Invalid input and length boundaries.** Regression tests check the exact error text for combining marks, a zero-width joiner and a variation selector on all four integer types. Additional `U128` cases check the error pair for a misplaced sign and distinguish invalid input at the 32-byte limit from a length error at 33 bytes using `é`, CRLF and a combining mark directly after either prefix ([#130]).
+
 ## [0.7.3] - 2026-11-28
 
 This release adds an internal helper to select bytecode for top-level calls under EIP-7702 and fixes stale delegation targets after account code changes. Public API signatures are unchanged. Call execution remains unimplemented in `Executor`.
@@ -946,7 +959,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 
 
 <!-- Versions -->
-[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.7.4...HEAD
+[0.7.4]: https://github.com/mrLSD/swift-evm/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/mrLSD/swift-evm/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/mrLSD/swift-evm/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/mrLSD/swift-evm/compare/v0.7.0...v0.7.1
@@ -1006,6 +1020,7 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 [0.1.0]: https://github.com/mrLSD/swift-evm/releases/tag/v0.1.0
 
 <!-- PRs -->
+[#130]: https://github.com/mrLSD/swift-evm/pull/130
 [#128]: https://github.com/mrLSD/swift-evm/pull/128
 [#126]: https://github.com/mrLSD/swift-evm/pull/126
 [#125]: https://github.com/mrLSD/swift-evm/pull/125
