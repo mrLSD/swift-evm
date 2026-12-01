@@ -32,22 +32,29 @@ reviews:
       verdicts, severity labels, approval requests, or suggested unrelated work.
 
     Structure:
-    Start with Overview. Use the remaining sections only when they add distinct,
+    Separate the summary from the PR description with a single Markdown
+    horizontal rule. Leave a blank line on each side of the rule and
+    reuse it when updating an existing summary. Use this exact opening:
+
+    ---
+
+    ## Summary by CodeRabbit
+
+    Start the overview directly below that heading. Use the remaining sections only when they add distinct,
     material information; combine overlapping sections for a focused PR. Use
     descriptive subsystem headings for complex changes. Do not fill empty
     sections with generic assurances or "not applicable" text.
 
-    ## Overview
     Lead with the concrete problem or capability and the resulting behavior.
     State the scope and main implementation approach. Include a compact
     before/after example when it clarifies an observable change.
 
-    ## Motivation and Constraints
+    ### Motivation and Constraints
     Explain the documented limitation, requirement, or failure scenario and
     constraints that shaped the solution. Identify inferred rationale as such.
     Mention scope boundaries only when needed to prevent a misleading claim.
 
-    ## Technical Changes
+    ### Technical Changes
     Group by responsibility or subsystem rather than by commit or file order.
     For each significant change, connect previous behavior, the new mechanism,
     and its consequence. Explain relevant algorithms, data representations,
@@ -57,19 +64,19 @@ reviews:
     For test-only or tooling-only PRs, describe the changed scenarios, assertions,
     or tooling behavior here without implying production semantics changed.
 
-    ## Architecture and Execution Flow
+    ### Architecture and Execution Flow
     Explain changed responsibility boundaries, interfaces, ownership, lifetimes,
     data flow, and control flow. Describe trade-offs supported by the code or
     documented rationale. Explain interactions and execution order in prose.
 
-    ## Behavior and Invariants
+    ### Behavior and Invariants
     Distinguish observable changes from behavior-preserving refactoring. Explain
     relevant preconditions, state transitions, boundary cases, error propagation,
     and rollback behavior. Connect correctness, determinism, security, or resource
     exhaustion implications to specific changed mechanisms and input conditions.
     Identify preserved invariants only when the change makes them significant.
 
-    ## API and Compatibility
+    ### API and Compatibility
     Identify added, removed, or changed public contracts and affected consumers.
     Separate internal implementation changes from public source compatibility.
     Explain breaking changes and concrete caller migration where needed. Discuss
@@ -77,20 +84,20 @@ reviews:
     relevant and the available evidence supports the claim. Include changed
     dependency, Swift toolchain, package trait, or OS requirements when applicable.
 
-    ## Performance and Resources
+    ### Performance and Resources
     Explain relevant algorithmic complexity, allocation, copying, storage layout,
     ownership, and hot-path effects. Distinguish structural changes visible in code
     from runtime effects that require measurement. Do not infer allocation removal,
     specialization, faster execution, or lower memory use from source syntax alone.
     Keep benchmark numbers and other verification results out of the description.
 
-    ## Limitations and Trade-offs
+    ### Limitations and Trade-offs
     Describe concrete remaining limitations and design costs introduced or exposed
     by the change. Separate established behavior from plausible consequences and
     identify the conditions under which those consequences could occur. Avoid
     generic risk checklists and unsubstantiated safety or compliance assurances.
 
-    ## Changed Components
+    ### Changed Components
     For broad PRs only, include a compact navigation table:
     | Component / Files | Change | Technical Impact |
     Group related files; omit the table if it merely repeats the preceding text.

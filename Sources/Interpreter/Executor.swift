@@ -13,6 +13,18 @@ public final class Executor {
     /// Memory limit of every machine created by this executor.
     let memoryLimit: Int
 
+    /// Identifies the operation that opened a runtime frame so the caller can handle its result on exit.
+    enum RuntimeKind: Equatable {
+        /// A message call to the original address, including when its code is delegated.
+        case Call(H160)
+    }
+
+    /// A runtime owned by the caller's frame stack.
+    struct TaggedRuntime {
+        let kind: RuntimeKind
+        let inner: Runtime
+    }
+
     init(state: MemoryState, hardFork: HardFork, memoryLimit: Int = Int.max) {
         self.state = state
         self.hardFork = hardFork
@@ -47,6 +59,34 @@ public final class Executor {
             state.metadata.accessAddress(target)
             return state.code(address: target)
         }
+    }
+
+    /// Prepares a top-level message call to a non-precompile address using the transaction's remaining gas.
+    /// On success the caller owns the unstarted runtime and must close the open substate.
+    /// A depth or transfer failure reverts the child, restores its reserved gas and returns an empty output.
+    func callInner(
+        codeAddress: H160, transfer: Transfer, input: consuming [UInt8], targetGas: UInt64, context: Machine.Context
+    ) -> Capture<(reason: Machine.ExitReason, output: [UInt8]), TaggedRuntime> {
+        let gasLimit = state.metadata.calcGasLimitAndRecord(targetGas: targetGas)
+        // Resolve delegation in the parent so its access survives a failed call.
+        let code = authorityCode(codeAddress: codeAddress)
+
+        state.enter(gasLimit: gasLimit, isStatic: false)
+        state.touch(address: context.targetAddress)
+
+        if let depth = state.metadata.depth, depth > Self.callStackLimit {
+            state.exitRevert()
+            return .Exit((.Error(.CallTooDeep), []))
+        }
+        if case .failure(let error) = state.transfer(transfer: transfer) {
+            state.exitRevert()
+            return .Exit((.Error(error), []))
+        }
+
+        // Precompile dispatch belongs here, before creating a bytecode runtime.
+        let runtime = Runtime(code: code, data: input, gasLimit: gasLimit, memoryLimit: memoryLimit,
+                              context: context, state: ExecutionState(), handler: self, hardFork: hardFork)
+        return .Trap(TaggedRuntime(kind: .Call(codeAddress), inner: runtime))
     }
 }
 
