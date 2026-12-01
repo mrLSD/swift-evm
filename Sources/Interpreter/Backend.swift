@@ -26,14 +26,16 @@ public protocol Backend {
     /// Environmental chain ID.
     func chainId() -> U256
 
-    /// Whether account at address exists.
+    /// Whether the account is present in the backend state, including an EIP-161 empty account.
+    /// A nonzero balance or nonce, or nonempty code, implies presence. An absent account has
+    /// zero balance and nonce, empty code, and the raw code hash `KECCAK_EMPTY`.
     func exists(address: H160) -> Bool
     /// Get basic account information.
     func basic(address: H160) -> BasicAccount
     /// Get account code.
     func code(address: H160) -> [UInt8]
-    /// Get the account's own code hash: `keccak256` of `code(address:)`, or `KECCAK_EMPTY` for empty code and
-    /// absent accounts. Serve it from stored or cached data; do not hash code on every call.
+    /// Get the account's own code hash: `keccak256` of `code(address:)`. Return the constant `KECCAK_EMPTY`
+    /// directly for empty code and absent accounts. Serve contract hashes from stored or cached data.
     ///
     /// - NOTE: For a missing account, always return `KECCAK_EMPTY`. Never return `H256.ZERO` to indicate absence.
     ///   `MemoryState` caches the returned hash for the transaction. With only a zero hash cached,
@@ -48,8 +50,10 @@ public protocol Backend {
     func storage(address: H160, index: H256) -> H256
     /// Check if the storage of the address is empty.
     func isEmptyStorage(address: H160) -> Bool
-    /// Get original storage value of address at index, if available.
-    func originalStorage(address: H160, index: H256) -> H256?
+    /// Returns the slot's value at transaction start for SSTORE gas and refunds (EIP-2200).
+    /// An absent slot has value zero. A transaction-entry snapshot can use `storage(address:index:)`.
+    /// A backend that tracks writes must preserve the original value across those writes.
+    func originalStorage(address: H160, index: H256) -> H256
     /// CANCUN hard fork
     /// [EIP-4844]: Shard Blob Transactions
     /// [EIP-7516]: BLOBBASEFEE instruction

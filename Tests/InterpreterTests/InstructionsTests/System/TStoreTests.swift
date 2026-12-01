@@ -4,32 +4,6 @@ import PrimitiveTypes
 import Quick
 
 final class InstructionTStoreSpec: QuickSpec {
-    class FailingHandler: TestHandler {
-        override func tstore(address: H160, index: H256, value: U256) -> Result<Void, Machine.ExitError> {
-            tstoreRequests.append((address, index, value))
-            return .failure(.OutOfFund)
-        }
-    }
-
-    class StateHandler: TestHandler {
-        let state: MemoryState
-
-        init(state: MemoryState) {
-            self.state = state
-        }
-
-        override func tload(address: H160, index: H256) -> Result<U256, Machine.ExitError> {
-            tloadRequests.append((address, index))
-            return .success(U256(from: state.getTStorage(address: address, key: index)))
-        }
-
-        override func tstore(address: H160, index: H256, value: U256) -> Result<Void, Machine.ExitError> {
-            tstoreRequests.append((address, index, value))
-            state.setTStorage(address: address, key: index, value: H256(from: value))
-            return .success(())
-        }
-    }
-
     private static var context: Machine.Context {
         Machine.Context(targetAddress: TestHandler.address1, callerAddress: TestHandler.address2, callValue: .ZERO)
     }
@@ -269,33 +243,11 @@ final class InstructionTStoreSpec: QuickSpec {
                 }
             }
 
-            it("propagates the handler error after charging without consuming operands or retrying") {
-                let handler = FailingHandler()
-                handler.tstorages[address] = [key: word]
-                let m = Machine(data: [], code: [Opcode.TSTORE.rawValue], gasLimit: 1000, memoryLimit: 0,
-                                context: Self.context, state: ExecutionState(), handler: handler, hardFork: .Cancun)
-                expect(m.stack.push(value: .MAX)).to(beSuccess())
-                expect(m.stack.push(value: word)).to(beSuccess())
-
-                m.evalLoop()
-                m.step()
-                m.evalLoop()
-
-                expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfFund))))
-                expect(m.stack.data).to(equal([.MAX, word]))
-                expect(m.gas.remaining).to(equal(900))
-                expect(m.pc).to(equal(0))
-                expect(handler.tstoreRequests.map(\.address)).to(equal([address]))
-                expect(handler.tstoreRequests.map(\.index)).to(equal([key]))
-                expect(handler.tstoreRequests.map(\.value)).to(equal([.MAX]))
-                expect(handler.tstorages[address]).to(equal([key: word]))
-            }
-
             it("stores, overwrites and clears slots that TLOAD reads back without touching persistent storage") {
                 let backend = MockBackend()
                 backend.storages[address] = [key: .MAX]
                 let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Cancun)
-                let handler = StateHandler(state: state)
+                let handler = Executor(state: state, hardFork: .Cancun)
                 let other = H256(from: (0 ..< 32).map { UInt8(0xff - $0) })
                 let stored = U256(from: 0x1234)
                 let push32: (H256) -> [UInt8] = { [Opcode.PUSH32.rawValue] + $0.BYTES }
@@ -314,9 +266,6 @@ final class InstructionTStoreSpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                 expect(m.stack.data).to(equal([stored, .ZERO, .MAX]))
                 expect(m.gas.remaining).to(equal(0))
-                expect(handler.tstoreRequests.map(\.index)).to(equal([key, other, key]))
-                expect(handler.tstoreRequests.map(\.value)).to(equal([stored, .MAX, .ZERO]))
-                expect(handler.tloadRequests.map(\.index)).to(equal([key, key, other]))
                 expect(state.getTStorage(address: address, key: key)).to(equal(.ZERO))
                 expect(state.getTStorage(address: address, key: other)).to(equal(.MAX))
                 expect(state.storages).to(beEmpty())
@@ -329,7 +278,7 @@ final class InstructionTStoreSpec: QuickSpec {
                 for ending in [Opcode.STOP, .REVERT, .INVALID] {
                     let backend = MockBackend()
                     let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Cancun)
-                    let handler = StateHandler(state: state)
+                    let handler = Executor(state: state, hardFork: .Cancun)
                     state.setTStorage(address: address, key: key, value: key)
                     state.enter(gasLimit: 106, isStatic: false)
                     let code: [UInt8] = [Opcode.TSTORE.rawValue, Opcode.PUSH1.rawValue, 0, Opcode.PUSH1.rawValue, 0, ending.rawValue]
@@ -367,8 +316,6 @@ final class InstructionTStoreSpec: QuickSpec {
                     expect(reader.machineStatus).to(equal(.Exit(.Success(.Stop))), description: "ending \(ending)")
                     expect(reader.stack.data).to(equal([U256(from: kept)]), description: "ending \(ending)")
                     expect(state.getTStorage(address: address, key: key)).to(equal(kept), description: "ending \(ending)")
-                    expect(handler.tstoreRequests.map(\.value)).to(equal([.MAX]), description: "ending \(ending)")
-                    expect(handler.tloadRequests.map(\.index)).to(equal([key]), description: "ending \(ending)")
                     expect(state.storages).to(beEmpty(), description: "ending \(ending)")
                     expect(backend.basicRequests).to(beEmpty(), description: "ending \(ending)")
                 }

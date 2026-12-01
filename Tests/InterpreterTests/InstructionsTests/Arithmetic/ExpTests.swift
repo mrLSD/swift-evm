@@ -44,6 +44,29 @@ final class InstructionExpSpec: QuickSpec {
                 expect(m.gas.remaining).to(equal(55))
             }
 
+            it("reprices each exponent byte at Spurious Dragon") {
+                let preSpuriousDragon = HardFork.allCases.prefix(while: { $0 != .SpuriousDragon })
+                let cases: [(base: UInt64, exponent: UInt64, result: UInt64, oldCost: UInt64, newCost: UInt64)] = [
+                    (256, 2, 65_536, 20, 60),
+                    (2, 256, 0, 30, 110),
+                ]
+                for fork in HardFork.allCases {
+                    for example in cases {
+                        let cost = preSpuriousDragon.contains(fork) ? example.oldCost : example.newCost
+                        let m = TestMachine.machine(opcodes: [.EXP], gasLimit: cost, memoryLimit: 0, hardFork: fork)
+                        m.stackPush(value: U256(from: example.exponent))
+                        m.stackPush(value: U256(from: example.base))
+
+                        m.evalLoop()
+
+                        let input = "\(example.base) ^ \(example.exponent) on \(fork)"
+                        expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: input)
+                        expect(m.stack.data).to(equal([U256(from: example.result)]), description: input)
+                        expect(m.gas.remaining).to(equal(0), description: input)
+                    }
+                }
+            }
+
             it("2 exp MAX") {
                 let m = Self.machine
 

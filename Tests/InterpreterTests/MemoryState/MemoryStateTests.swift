@@ -17,11 +17,19 @@ final class MockBackend: Backend {
     var codeHashRequests: [H160] = []
     var hasCodeRequests: [H160] = []
     var storages: [H160: [H256: H256]] = [:]
+    var randomness: H256? = H256(from: U256(from: 22))
+    var blobHashes: [UInt: U256] = [0: U256(from: 601)]
 
     let sender = H160(from: [UInt8](repeating: 0x0a, count: 20))
     let address1 = H160(from: [UInt8](repeating: 0x01, count: 20))
     let coinBase = H160(from: [UInt8](repeating: 0x0b, count: 20))
     let storageKey1 = H256(from: U256(from: 10).toBigEndian)
+
+    init() {
+        accounts[sender] = BasicAccount(balance: U256(from: 3003), nonce: 10)
+        codes[sender] = [10, 20, 30]
+        storages[sender] = [storageKey1: H256(from: U256(from: 555))]
+    }
 
     func gasPrice() -> U256 {
         U256(from: 333)
@@ -52,7 +60,7 @@ final class MockBackend: Backend {
     }
 
     func blockRandomness() -> H256? {
-        H256(from: U256(from: 22).toBigEndian)
+        randomness
     }
 
     func blockGasLimit() -> U256 {
@@ -72,28 +80,22 @@ final class MockBackend: Backend {
     }
 
     func getBlobHash(index: UInt) -> U256? {
-        U256(from: 601)
+        blobHashes[index]
     }
 
     func exists(address: H160) -> Bool {
         existsRequests.append(address)
-        return accounts[address] != nil
+        return accounts[address] != nil || codes[address] != nil || codeHashes[address] != nil || storages[address] != nil
     }
 
     func basic(address: H160) -> BasicAccount {
         basicRequests.append(address)
-        if address == sender {
-            return BasicAccount(balance: U256(from: 3003), nonce: 10)
-        }
         return accounts[address] ?? BasicAccount.default
     }
 
     func code(address: H160) -> [UInt8] {
         codeRequests.append(address)
         onCodeRead?(address)
-        if address == sender {
-            return [10, 20, 30]
-        }
         return codes[address] ?? []
     }
 
@@ -102,7 +104,9 @@ final class MockBackend: Backend {
         if let hash = codeHashes[address] {
             return hash
         }
-        let bytes = address == sender ? [10, 20, 30] : codes[address] ?? []
+        guard let bytes = codes[address], !bytes.isEmpty else {
+            return .KECCAK_EMPTY
+        }
         return bytes.withUnsafeBytes { Keccak256.hash($0) }
     }
 
@@ -111,29 +115,19 @@ final class MockBackend: Backend {
         if let hash = codeHashes[address] {
             return hash != .KECCAK_EMPTY
         }
-        let bytes = address == sender ? [10, 20, 30] : codes[address] ?? []
-        return !bytes.isEmpty
+        return codes[address]?.isEmpty == false
     }
 
     func storage(address: H160, index: H256) -> H256 {
-        if address == sender, index == storageKey1 {
-            return H256(from: U256(from: 555).toBigEndian)
-        }
-        return storages[address]?[index] ?? H256.ZERO
+        storages[address]?[index] ?? H256.ZERO
     }
 
     func isEmptyStorage(address: H160) -> Bool {
-        if address == sender {
-            return false
-        }
-        return storages[address]?.isEmpty ?? true
+        storages[address]?.isEmpty ?? true
     }
 
-    func originalStorage(address: H160, index: H256) -> H256? {
-        if address == sender, index == storageKey1 {
-            return H256(from: U256(from: 555).toBigEndian)
-        }
-        return storages[address]?[index]
+    func originalStorage(address: H160, index: H256) -> H256 {
+        storage(address: address, index: index)
     }
 }
 
@@ -462,11 +456,12 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("uses zero after local and ancestor resets, regardless of subsequent writes") {
                     let backend = MockBackend()
+                    backend.storages[backend.address1] = [backend.storageKey1: .MAX]
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
                     let original = H256(from: U256(from: 555).toBigEndian)
 
                     expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(original))
-                    expect(state.originalStorage(address: backend.sender, index: .ZERO)).to(beNil())
+                    expect(state.originalStorage(address: backend.sender, index: .ZERO)).to(equal(H256.ZERO))
 
                     state.resetStorage(address: backend.sender)
 
@@ -484,7 +479,9 @@ final class MemoryStateSpec: QuickSpec {
 
                     expect(state.accounts[backend.sender]?.reset).to(beFalse())
                     expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(H256.ZERO))
-                    expect(state.originalStorage(address: backend.address1, index: backend.storageKey1)).to(beNil())
+                    expect(state.exists(address: backend.address1)).to(beTrue())
+                    expect(state.originalStorage(address: backend.address1, index: backend.storageKey1)).to(equal(H256.MAX))
+                    expect(state.originalStorage(address: backend.address1, index: .ZERO)).to(equal(H256.ZERO))
                 }
 
                 it("keeps committed resets and removes reverted or discarded resets") {
@@ -1014,13 +1011,15 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.getBlobHash(index: 0)).to(equal(U256(from: 601)))
                 }
 
-                it("exists") {
+                it("finds the backend sender and creates a local account when an absent address is touched") {
                     let backend = MockBackend()
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    expect(state.exists(address: backend.sender)).to(beFalse())
-
-                    _ = state.getAccountAndTouch(backend.sender)
                     expect(state.exists(address: backend.sender)).to(beTrue())
+                    expect(state.exists(address: backend.address1)).to(beFalse())
+
+                    state.touch(address: backend.address1)
+                    expect(state.exists(address: backend.address1)).to(beTrue())
+                    expect(backend.existsRequests).to(equal([backend.sender, backend.address1]))
                 }
 
                 it("isEmptyStorage") {
@@ -1034,7 +1033,7 @@ final class MemoryStateSpec: QuickSpec {
                     let backend = MockBackend()
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
                     expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(H256(from: U256(from: 555).toBigEndian)))
-                    expect(state.originalStorage(address: backend.address1, index: backend.storageKey1)).to(beNil())
+                    expect(state.originalStorage(address: backend.address1, index: backend.storageKey1)).to(equal(H256.ZERO))
                 }
             }
 
@@ -1300,6 +1299,7 @@ final class MemoryStateSpec: QuickSpec {
                     backend.codes[address] = [0x00]
 
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                    expect(state.exists(address: address)).to(beTrue())
                     expect(state.hasCode(address: address)).to(beTrue())
 
                     state.touch(address: address)
@@ -1326,6 +1326,7 @@ final class MemoryStateSpec: QuickSpec {
                     backend.codeHashes[address] = stop
 
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                    expect(state.exists(address: address)).to(beTrue())
                     state.setCode(address: address, code: [0x61, 0x62, 0x63])
 
                     expect(state.accounts[address]?.codeHash).to(equal(abc))

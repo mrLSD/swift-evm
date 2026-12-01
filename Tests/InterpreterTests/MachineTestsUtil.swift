@@ -76,9 +76,9 @@ class TestHandler: InterpreterHandler {
         return storages[address]?[index] ?? .ZERO
     }
 
-    func tload(address: H160, index: H256) -> Result<U256, Machine.ExitError> {
+    func tload(address: H160, index: H256) -> U256 {
         tloadRequests.append((address, index))
-        return .success(tstorages[address]?[index] ?? .ZERO)
+        return tstorages[address]?[index] ?? .ZERO
     }
 
     func originalStorage(address: H160, index: H256) -> H256 {
@@ -86,16 +86,14 @@ class TestHandler: InterpreterHandler {
         return originalStorages[address]?[index] ?? .ZERO
     }
 
-    func setStorage(address: H160, index: H256, value: H256) -> Result<Void, Machine.ExitError> {
+    func setStorage(address: H160, index: H256, value: H256) {
         setStorageRequests.append((address, index, value))
         storages[address, default: [:]][index] = value
-        return .success(())
     }
 
-    func tstore(address: H160, index: H256, value: U256) -> Result<Void, Machine.ExitError> {
+    func tstore(address: H160, index: H256, value: U256) {
         tstoreRequests.append((address, index, value))
         tstorages[address, default: [:]][index] = value
-        return .success(())
     }
 
     func getBlobHash(index: UInt) -> U256? {
@@ -160,9 +158,8 @@ class TestHandler: InterpreterHandler {
         false
     }
 
-    func log(address: H160, topics: [H256], data: [UInt8]) -> Result<Void, Machine.ExitError> {
+    func log(address: H160, topics: [H256], data: [UInt8]) {
         logs.append(Log(address: address, topics: topics, data: data))
-        return .success(())
     }
 }
 

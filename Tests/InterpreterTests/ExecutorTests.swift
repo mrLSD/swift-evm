@@ -196,6 +196,363 @@ final class ExecutorSpec: QuickSpec {
                 }
             }
 
+            context("InterpreterHandler conformance") {
+                let a = H160(from: [UInt8](repeating: 0x11, count: 20))
+                let b = H160(from: [UInt8](repeating: 0x22, count: 20))
+                let key = H256(from: U256(from: 7))
+
+                it("reads balances from the backend, local accounts and parent substates") {
+                    let backend = MockBackend()
+                    backend.accounts[a] = BasicAccount(balance: U256(from: 100), nonce: 0)
+                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Berlin)
+                    let handler: InterpreterHandler = Executor(state: state, hardFork: .Berlin)
+                    expect(handler.balance(address: a)).to(equal(U256(from: 100)))
+                    expect(backend.basicRequests).to(equal([a]))
+
+                    state.touch(address: a)
+                    let transfer = Transfer(source: a, target: b, value: U256(from: 30))
+                    expect(state.transfer(transfer: transfer)).to(beSuccess())
+
+                    backend.basicRequests = []
+                    expect(handler.balance(address: a)).to(equal(U256(from: 70)))
+                    expect(handler.balance(address: b)).to(equal(U256(from: 30)))
+
+                    state.enter(gasLimit: 100, isStatic: false)
+                    expect(handler.balance(address: a)).to(equal(U256(from: 70)))
+                    expect(backend.basicRequests).to(beEmpty())
+                    expect(state.accounts).to(beEmpty())
+                }
+
+                it("returns own code with local and parent overrides, including empty code") {
+                    let marker: [UInt8] = [0xef, 0x01, 0x00] + b.BYTES
+                    for local: [UInt8] in [[], [0x60, 0x01]] {
+                        let backend = MockBackend()
+                        backend.codes[a] = marker
+                        backend.codes[b] = [0xfe]
+                        let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Prague)
+                        let handler: InterpreterHandler = Executor(state: state, hardFork: .Prague)
+                        expect(handler.code(address: a)).to(equal(marker))
+                        expect(backend.codeRequests).to(equal([a]))
+
+                        state.setCode(address: a, code: local)
+                        backend.codeRequests = []
+                        expect(handler.code(address: a)).to(equal(local))
+
+                        state.enter(gasLimit: 100, isStatic: false)
+                        expect(handler.code(address: a)).to(equal(local))
+                        expect(backend.codeRequests).to(beEmpty())
+                        expect(state.metadata.accessedData()?.addresses).to(beEmpty())
+                    }
+                }
+
+                it("uses account presence alone before Spurious Dragon") {
+                    let forks = HardFork.allCases.prefix(while: { $0 != .SpuriousDragon })
+                    expect(forks.last).to(equal(.Tangerine))
+
+                    for fork in forks {
+                        let backend = MockBackend()
+                        backend.accounts[a] = .default
+                        let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: fork)
+                        let executor = Executor(state: state, hardFork: fork)
+
+                        expect(executor.exists(address: a)).to(beTrue())
+                        expect(executor.exists(address: b)).to(beFalse())
+                        expect(backend.codeHashRequests).to(beEmpty())
+                        expect(executor.codeHash(address: a)).to(equal(.KECCAK_EMPTY))
+                        expect(executor.codeHash(address: b)).to(equal(.ZERO))
+                        expect(backend.existsRequests).to(equal([a, b, a, b]))
+                        expect(backend.basicRequests).to(beEmpty())
+                        expect(backend.hasCodeRequests).to(beEmpty())
+                        expect(backend.codeHashRequests).to(equal([a, b]))
+                        expect(backend.codeRequests).to(beEmpty())
+                        expect(state.accounts).to(beEmpty())
+
+                        state.touch(address: b)
+                        expect(executor.exists(address: b)).to(beTrue())
+                        expect(executor.codeHash(address: b)).to(equal(.KECCAK_EMPTY))
+                        expect(backend.codeHashRequests).to(equal([a, b]))
+                    }
+                }
+
+                it("distinguishes dead and live accounts from Spurious Dragon") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .SpuriousDragon })
+                    expect(forks.first).to(equal(.SpuriousDragon))
+
+                    let stopHash = try! H256.fromString(hex: "bc36789e7a1e281436464229828f817d6612f7b477d66591ff96a9e064bcc98a").get()
+                    let cases: [(name: String, account: BasicAccount?, code: [UInt8], storage: [H256: H256]?, hash: H256)] = [
+                        ("absent", nil, [], nil, .ZERO),
+                        ("empty", .default, [], nil, .ZERO),
+                        ("storage only", .default, [], [key: .MAX], .ZERO),
+                        ("balance only", BasicAccount(balance: U256(from: 1), nonce: 0), [], nil, .KECCAK_EMPTY),
+                        ("nonce only", BasicAccount(balance: .ZERO, nonce: 1), [], nil, .KECCAK_EMPTY),
+                        ("code only", .default, [0x00], nil, stopHash),
+                    ]
+
+                    for fork in forks {
+                        for item in cases {
+                            let backend = MockBackend()
+                            backend.accounts[a] = item.account
+                            if !item.code.isEmpty {
+                                backend.codes[a] = item.code
+                            }
+                            backend.storages[a] = item.storage
+                            let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: fork)
+                            let executor = Executor(state: state, hardFork: fork)
+                            let detail = "fork \(fork), \(item.name)"
+
+                            expect(executor.exists(address: a)).to(equal(item.hash != .ZERO), description: detail)
+                            expect(backend.existsRequests).to(equal([a]), description: detail)
+                            expect(backend.basicRequests).to(equal(item.account == nil ? [] : [a]), description: detail)
+                            expect(backend.hasCodeRequests).to(equal(item.account == .default ? [a] : []), description: detail)
+                            expect(backend.codeHashRequests).to(beEmpty(), description: detail)
+
+                            expect(executor.codeHash(address: a)).to(equal(item.hash), description: detail)
+                            expect(backend.codeHashRequests).to(equal([a]), description: detail)
+                            expect(backend.codeRequests).to(beEmpty(), description: detail)
+                            expect(state.accounts).to(beEmpty(), description: detail)
+                        }
+                    }
+                }
+
+                it("reads only the raw hash for contracts and reuses it on every fork") {
+                    let hash = try! H256.fromString(hex: "bc36789e7a1e281436464229828f817d6612f7b477d66591ff96a9e064bcc98a").get()
+                    for fork in HardFork.allCases {
+                        for nonce: UInt64 in [0, 1] {
+                            let backend = MockBackend()
+                            backend.accounts[a] = BasicAccount(balance: .ZERO, nonce: nonce)
+                            backend.codes[a] = [0x00]
+                            let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: fork)
+                            let executor = Executor(state: state, hardFork: fork)
+                            let detail = "fork \(fork), nonce \(nonce)"
+
+                            for _ in 0 ..< 2 {
+                                expect(executor.codeHash(address: a)).to(equal(hash), description: detail)
+                            }
+                            expect(backend.codeHashRequests).to(equal([a]), description: detail)
+                            expect(backend.existsRequests).to(beEmpty(), description: detail)
+                            expect(backend.basicRequests).to(beEmpty(), description: detail)
+                            expect(backend.hasCodeRequests).to(beEmpty(), description: detail)
+                            expect(backend.codeRequests).to(beEmpty(), description: detail)
+                        }
+                    }
+                }
+
+                it("uses the local designation hash and local balance after clearing code") {
+                    let backend = MockBackend()
+                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Prague)
+                    let handler: InterpreterHandler = Executor(state: state, hardFork: .Prague)
+                    state.setCode(address: a, code: [0xef, 0x01, 0x00] + [UInt8](repeating: 0x11, count: 20))
+                    backend.basicRequests = []
+                    let hash = try! H256.fromString(hex: "dfe7c7677e3d245aaff2e3e94db902f5fb37475eb611959c71ee641508dcf49a").get()
+                    expect(handler.codeHash(address: a)).to(equal(hash))
+
+                    state.enter(gasLimit: 100, isStatic: false)
+                    expect(handler.codeHash(address: a)).to(equal(hash))
+
+                    state.setCode(address: a, code: [])
+                    expect(handler.codeHash(address: a)).to(equal(H256.ZERO))
+
+                    state.deposit(address: a, value: U256(from: 1))
+                    expect(handler.codeHash(address: a)).to(equal(H256.KECCAK_EMPTY))
+
+                    state.exitRevert()
+                    expect(handler.codeHash(address: a)).to(equal(hash))
+                    expect(backend.existsRequests).to(beEmpty())
+                    expect(backend.hasCodeRequests).to(beEmpty())
+                    expect(backend.codeHashRequests).to(beEmpty())
+                    expect(backend.basicRequests).to(beEmpty())
+                    expect(backend.codeRequests).to(beEmpty())
+                }
+
+                it("forwards account and environment reads in every hard fork") {
+                    let designation: [UInt8] = [0xef, 0x01, 0x00] + b.BYTES
+                    for fork in HardFork.allCases {
+                        let backend = MockBackend()
+                        backend.accounts[a] = BasicAccount(balance: U256(from: 100), nonce: 0)
+                        backend.codes[a] = designation
+                        let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: fork)
+                        let handler: InterpreterHandler = Executor(state: state, hardFork: fork)
+                        expect(handler.balance(address: a)).to(equal(U256(from: 100)), description: "fork \(fork)")
+                        expect(handler.code(address: a)).to(equal(designation), description: "fork \(fork)")
+                        expect(handler.gasPrice()).to(equal(U256(from: 333)))
+                        expect(handler.origin()).to(equal(H160(from: [UInt8](repeating: 0x0a, count: 20))))
+                        expect(handler.chainId()).to(equal(U256(from: 1)))
+                        expect(handler.coinbase()).to(equal(H160(from: [UInt8](repeating: 0x0b, count: 20))))
+                        expect(handler.blockHash(number: .ZERO)).to(equal(H256(from: U256(from: 100))))
+                        expect(handler.blockHash(number: U256(from: 1))).to(beNil())
+                        expect(handler.blockTimestamp()).to(equal(U256(from: 1234567890)))
+                        expect(handler.blockNumber()).to(equal(U256(from: 1000)))
+                        expect(handler.blockDifficulty()).to(equal(U256(from: 999)))
+                        expect(handler.blockRandomness()).to(equal(H256(from: U256(from: 22))))
+
+                        backend.randomness = nil
+                        expect(handler.blockRandomness()).to(beNil())
+                        expect(handler.blockGasLimit()).to(equal(U256(from: 8000000)))
+                        expect(handler.blockBaseFeePerGas()).to(equal(U256(from: 300)))
+                        expect(handler.blobBaseFee()).to(equal(U128(from: 410)))
+                        expect(handler.getBlobHash(index: 0)).to(equal(U256(from: 601)))
+                        expect(handler.getBlobHash(index: UInt.max)).to(beNil())
+                        expect(state.accounts).to(beEmpty())
+                    }
+                }
+
+                it("follows the current static flag and inherits it in child substates") {
+                    for fork in HardFork.allCases {
+                        for isStatic in [false, true] {
+                            let metadata = MemoryState.Metadata(gasometer: Gas(limit: 1000), isStatic: isStatic, depth: nil,
+                                                                accessed: fork.isBerlin() ? .init() : nil)
+                            let state = MemoryState(metadata: metadata, backend: MockBackend())
+                            let handler: InterpreterHandler = Executor(state: state, hardFork: fork)
+                            expect(handler.isStatic()).to(equal(isStatic), description: "fork \(fork)")
+
+                            state.enter(gasLimit: 100, isStatic: false)
+                            expect(handler.isStatic()).to(equal(isStatic), description: "fork \(fork)")
+
+                            state.exitRevert()
+                            state.enter(gasLimit: 100, isStatic: true)
+                            expect(handler.isStatic()).to(beTrue(), description: "fork \(fork)")
+                        }
+                    }
+                }
+
+                it("appends logs to the current substate and merges them only on commit") {
+                    let first = Log(address: a, topics: [key], data: [0xaa])
+                    let second = Log(address: b, topics: [], data: [0xbb])
+                    for fork in HardFork.allCases {
+                        let state = MemoryState(gasLimit: 1000, backend: MockBackend(), hardFork: fork)
+                        let handler: InterpreterHandler = Executor(state: state, hardFork: fork)
+                        handler.log(address: a, topics: [key], data: [0xaa])
+                        expect(state.logs).to(equal([first]), description: "fork \(fork)")
+
+                        state.enter(gasLimit: 100, isStatic: false)
+                        handler.log(address: b, topics: [], data: [0xbb])
+                        expect(state.logs).to(equal([second]), description: "fork \(fork)")
+                        expect(state.parent?.logs).to(equal([first]), description: "fork \(fork)")
+
+                        state.exitCommit()
+                        expect(state.logs).to(equal([first, second]), description: "fork \(fork)")
+
+                        state.enter(gasLimit: 100, isStatic: false)
+                        handler.log(address: a, topics: [], data: [])
+                        expect(state.logs).to(equal([Log(address: a, topics: [], data: [])]), description: "fork \(fork)")
+
+                        state.exitRevert()
+                        expect(state.logs).to(equal([first, second]), description: "fork \(fork)")
+                    }
+                }
+
+                it("keeps original storage separate from current writes and reverts child changes") {
+                    for fork in HardFork.allCases {
+                        let backend = MockBackend()
+                        backend.storages[a] = [key: H256(from: U256(from: 42))]
+                        let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: fork)
+                        let handler: InterpreterHandler = Executor(state: state, hardFork: fork)
+                        expect(handler.storage(address: a, index: key)).to(equal(H256(from: U256(from: 42))))
+                        expect(handler.originalStorage(address: a, index: key)).to(equal(H256(from: U256(from: 42))))
+                        expect(handler.originalStorage(address: b, index: key)).to(equal(H256.ZERO))
+                        expect(handler.storage(address: b, index: key)).to(equal(H256.ZERO))
+
+                        handler.setStorage(address: a, index: key, value: .MAX)
+                        state.enter(gasLimit: 100, isStatic: false)
+                        expect(handler.storage(address: a, index: key)).to(equal(H256.MAX))
+
+                        handler.setStorage(address: a, index: key, value: .ZERO)
+                        expect(handler.storage(address: a, index: key)).to(equal(H256.ZERO))
+                        expect(handler.originalStorage(address: a, index: key)).to(equal(H256(from: U256(from: 42))))
+
+                        state.exitRevert()
+                        expect(handler.storage(address: a, index: key)).to(equal(H256.MAX))
+                        expect(backend.storages[a]?[key]).to(equal(H256(from: U256(from: 42))))
+                    }
+                }
+
+                it("stores full-width transient words on every fork and rolls back child writes") {
+                    let value = U256(from: [1, 2, 3, 4])
+                    for fork in HardFork.allCases {
+                        let state = MemoryState(gasLimit: 1000, backend: MockBackend(), hardFork: fork)
+                        let handler: InterpreterHandler = Executor(state: state, hardFork: fork)
+                        expect(handler.tload(address: a, index: key)).to(equal(.ZERO), description: "fork \(fork)")
+                        handler.tstore(address: a, index: key, value: value)
+                        expect(state.getTStorage(address: a, key: key)).to(equal(H256(l0: 4, l1: 3, l2: 2, l3: 1)), description: "fork \(fork)")
+
+                        state.enter(gasLimit: 100, isStatic: false)
+                        expect(handler.tload(address: a, index: key)).to(equal(value), description: "fork \(fork)")
+                        handler.tstore(address: a, index: key, value: .ZERO)
+                        expect(handler.tload(address: a, index: key)).to(equal(.ZERO), description: "fork \(fork)")
+
+                        state.exitRevert()
+                        expect(handler.tload(address: a, index: key)).to(equal(value), description: "fork \(fork)")
+                        expect(handler.tload(address: b, index: key)).to(equal(.ZERO), description: "fork \(fork)")
+                    }
+                }
+
+                it("rejects TLOAD and TSTORE in Shanghai before charging gas or changing the stack or journal") {
+                    let state = MemoryState(gasLimit: 100, backend: MockBackend(), hardFork: .Shanghai)
+                    let executor = Executor(state: state, hardFork: .Shanghai)
+                    let context = Machine.Context(targetAddress: a, callerAddress: b, callValue: .ZERO)
+                    let word = U256(from: key)
+                    let cases: [(Opcode, [U256])] = [(.TLOAD, [word]), (.TSTORE, [.MAX, word])]
+                    for (opcode, operands) in cases {
+                        let m = Machine(data: [], code: [opcode.rawValue], gasLimit: 100, memoryLimit: 0,
+                                        context: context, state: ExecutionState(), handler: executor, hardFork: .Shanghai)
+                        for operand in operands {
+                            expect(m.stack.push(value: operand)).to(beSuccess())
+                        }
+
+                        m.evalLoop()
+
+                        expect(m.machineStatus).to(equal(.Exit(.Error(.HardForkNotActive))))
+                        expect(m.gas.remaining).to(equal(100))
+                        expect(m.stack.data).to(equal(operands))
+                        expect(state.tstorages).to(beEmpty())
+                    }
+                }
+
+                it("connects storage opcodes to state and rejects writes in static calls") {
+                    let operations: [(Opcode, Opcode, UInt64)] = [(.SSTORE, .SLOAD, 77791), (.TSTORE, .TLOAD, 99791)]
+                    for (store, load, remaining) in operations {
+                        for isStatic in [false, true] {
+                            let metadata = MemoryState.Metadata(gasometer: Gas(limit: 100000), isStatic: isStatic, depth: nil, accessed: .init())
+                            let state = MemoryState(metadata: metadata, backend: MockBackend())
+                            let executor = Executor(state: state, hardFork: .Cancun)
+                            let code: [UInt8] = [Opcode.PUSH1.rawValue, 42, Opcode.PUSH1.rawValue, 7, store.rawValue, Opcode.PUSH1.rawValue, 7, load.rawValue]
+                            let m = Machine(data: [], code: code, gasLimit: 100000, memoryLimit: 1024, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Cancun)
+
+                            m.evalLoop()
+
+                            if isStatic {
+                                expect(m.machineStatus).to(equal(.Exit(.Error(.WriteInStaticContext))))
+                                expect(m.gas.remaining).to(equal(99994))
+                                expect(state.storages).to(beEmpty())
+                                expect(state.tstorages).to(beEmpty())
+                            } else {
+                                expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                                expect(m.stack.data).to(equal([U256(from: 42)]))
+                                expect(m.gas.remaining).to(equal(remaining))
+                            }
+                            expect(state.metadata.gasometer.remaining).to(equal(100000))
+                        }
+                    }
+                }
+
+                it("supplies environment opcodes without charging metadata or double-charging the machine") {
+                    let state = MemoryState(gasLimit: 1000, backend: MockBackend(), hardFork: .Istanbul)
+                    let executor = Executor(state: state, hardFork: .Istanbul)
+                    let before = state.metadata
+                    let code: [UInt8] = [Opcode.GASPRICE.rawValue, Opcode.CHAINID.rawValue, Opcode.COINBASE.rawValue]
+                    let m = Machine(data: [], code: code, gasLimit: 100, memoryLimit: 1024, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Istanbul)
+                    expect(executor.beforeOpcodeExecution(machine: m, opcode: nil)).to(beNil())
+
+                    m.evalLoop()
+
+                    let coinbase = U256(from: H256(from: H160(from: [UInt8](repeating: 0x0b, count: 20))))
+                    expect(m.stack.data).to(equal([U256(from: 333), U256(from: 1), coinbase]))
+                    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                    expect(m.gas.remaining).to(equal(94))
+                    expect(state.metadata).to(equal(before))
+                }
+            }
+
             context("initialization") {
                 it("keeps the given state by identity and leaves it untouched") {
                     let backend = MockBackend()
@@ -215,6 +572,7 @@ final class ExecutorSpec: QuickSpec {
 
                 it("stores the explicit hard fork without substituting the default") {
                     expect(HardFork.latest()).toNot(equal(.Frontier))
+
                     for fork in HardFork.allCases {
                         let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
                         let executor = Executor(state: state, hardFork: fork, memoryLimit: 0)

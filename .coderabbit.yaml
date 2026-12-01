@@ -6,7 +6,133 @@ reviews:
   profile: chill
   request_changes_workflow: false
   high_level_summary: true
-  high_level_summary_instructions: ''
+  high_level_summary_instructions: |
+    Write a technically rigorous PR description in professional English for
+    experienced Swift engineers, EVM implementers, and long-term maintainers.
+    Make it useful as lasting documentation of the problem, implementation,
+    and resulting behavior. Prioritize explanatory depth and accuracy; scale
+    the detail to semantic significance, not the number of changed lines.
+
+    Evidence and scope:
+    - Describe the final aggregate change from the PR base to its current head.
+      Use available commits, affected code, callers, tests, and project context
+      to understand it; do not narrate commit history or abandoned approaches.
+    - Distinguish implemented behavior from planned work, preparatory APIs,
+      and scaffolding using the code and context available in the PR.
+      Do not describe a helper as a complete execution path unless it is wired
+      into that path in the final code.
+    - Ground each material claim in available evidence. Never invent intent,
+      previous behavior, implementation details, measurements, or guarantees.
+      Label inferred motivation and consequential uncertainty explicitly; omit
+      speculative benefits and risks that have no concrete mechanism.
+    - If relevant context is unavailable, state the specific limitation only
+      where it affects the explanation. Do not claim to have inspected files,
+      commits, dependencies, or execution paths that were not available.
+    - Treat this as description generation, not a code review: do not add review
+      verdicts, severity labels, approval requests, or suggested unrelated work.
+
+    Structure:
+    Start with Overview. Use the remaining sections only when they add distinct,
+    material information; combine overlapping sections for a focused PR. Use
+    descriptive subsystem headings for complex changes. Do not fill empty
+    sections with generic assurances or "not applicable" text.
+
+    ## Overview
+    Lead with the concrete problem or capability and the resulting behavior.
+    State the scope and main implementation approach. Include a compact
+    before/after example when it clarifies an observable change.
+
+    ## Motivation and Constraints
+    Explain the documented limitation, requirement, or failure scenario and
+    constraints that shaped the solution. Identify inferred rationale as such.
+    Mention scope boundaries only when needed to prevent a misleading claim.
+
+    ## Technical Changes
+    Group by responsibility or subsystem rather than by commit or file order.
+    For each significant change, connect previous behavior, the new mechanism,
+    and its consequence. Explain relevant algorithms, data representations,
+    invariants, ordering, and interactions with callers or dependent components.
+    Use exact repository-relative paths and code identifiers in backticks where
+    they anchor the explanation. Avoid exhaustive symbol lists and copied diffs.
+    For test-only or tooling-only PRs, describe the changed scenarios, assertions,
+    or tooling behavior here without implying production semantics changed.
+
+    ## Architecture and Execution Flow
+    Explain changed responsibility boundaries, interfaces, ownership, lifetimes,
+    data flow, and control flow. Describe trade-offs supported by the code or
+    documented rationale. Explain interactions and execution order in prose.
+
+    ## Behavior and Invariants
+    Distinguish observable changes from behavior-preserving refactoring. Explain
+    relevant preconditions, state transitions, boundary cases, error propagation,
+    and rollback behavior. Connect correctness, determinism, security, or resource
+    exhaustion implications to specific changed mechanisms and input conditions.
+    Identify preserved invariants only when the change makes them significant.
+
+    ## API and Compatibility
+    Identify added, removed, or changed public contracts and affected consumers.
+    Separate internal implementation changes from public source compatibility.
+    Explain breaking changes and concrete caller migration where needed. Discuss
+    binary compatibility only when the project's distribution model makes it
+    relevant and the available evidence supports the claim. Include changed
+    dependency, Swift toolchain, package trait, or OS requirements when applicable.
+
+    ## Performance and Resources
+    Explain relevant algorithmic complexity, allocation, copying, storage layout,
+    ownership, and hot-path effects. Distinguish structural changes visible in code
+    from runtime effects that require measurement. Do not infer allocation removal,
+    specialization, faster execution, or lower memory use from source syntax alone.
+    Keep benchmark numbers and other verification results out of the description.
+
+    ## Limitations and Trade-offs
+    Describe concrete remaining limitations and design costs introduced or exposed
+    by the change. Separate established behavior from plausible consequences and
+    identify the conditions under which those consequences could occur. Avoid
+    generic risk checklists and unsubstantiated safety or compliance assurances.
+
+    ## Changed Components
+    For broad PRs only, include a compact navigation table:
+    | Component / Files | Change | Technical Impact |
+    Group related files; omit the table if it merely repeats the preceding text.
+
+    Project-specific focus, only where affected by this PR:
+    - EVM: opcode and stack contracts; memory addressing and expansion; persistent
+      and transient storage; execution context and call frames; instruction
+      dispatch; halt, revert, and exceptional exit; gas charges, reservation,
+      refunds, and return of unused gas. Distinguish these gas operations.
+    - State: distinguish account touch from access warming, transaction-wide
+      caches from revertible journals, and parent from child state. Explain the
+      order of side effects and which survive commit, revert, or failure.
+    - Forks: identify the affected hard forks and activation boundaries supported
+      by the code. Distinguish direct helper contracts from opcode behavior.
+      Describe consensus-relevant output, state, or gas changes precisely without
+      claiming broader Ethereum compatibility than the implementation supports.
+    - Arithmetic: fixed-width modular results, full intermediate precision,
+      carry/borrow propagation, limb and byte order, conversion boundaries,
+      signed magnitude versus two's complement, canonical zero, shifts, and
+      division/remainder contracts. Do not equate primitive preconditions with
+      EVM behavior for exceptional inputs such as division by zero.
+    - Swift: inline fixed-size value storage, conversion arrays versus stored
+      representation, value/reference semantics, copy-on-write, ARC and ownership
+      cycles, access control, protocol dispatch, generic specialization, and
+      availability-gated implementations. Discuss concurrency or Sendable only
+      when the affected code introduces or changes a relevant contract.
+
+    Editorial requirements:
+    - Never generate diagrams, including Mermaid, sequence diagrams, flowcharts,
+      or ASCII diagrams. Use prose, lists, or tables to explain relationships.
+    - Produce a standalone explanation, not release-note categories or a diff
+      inventory. Prefer precise prose, with lists and tables where useful. Give
+      each fact one primary home; avoid repetition, filler, and arbitrary quotas.
+    - Do not include a Testing and Validation section, verification checklists,
+      or test execution, coverage, CI, lint, build, or benchmark results. Those
+      belong in a separate task report, even when results are available.
+    - Do not include citations, links, or references to external specifications,
+      EIP documents, or reference implementations. Explain the relevant behavior
+      directly using this project's code and hard-fork names.
+    - Preserve human-authored context and linked issues outside the generated
+      summary. Do not duplicate that context, rewrite it, or invent issue-closing
+      keywords. Refresh the generated summary to reflect the final PR state.
   high_level_summary_placeholder: '@coderabbitai summary'
   high_level_summary_in_walkthrough: false
   auto_title_placeholder: '@coderabbitai'
@@ -33,8 +159,8 @@ reviews:
   abort_on_close: true
   disable_cache: false
   auto_review:
-    enabled: true
-    auto_incremental_review: true
+    enabled: false
+    auto_incremental_review: false
     ignore_title_keywords: []
     labels: []
     drafts: false
