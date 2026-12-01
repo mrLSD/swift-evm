@@ -179,6 +179,19 @@ final class InterpreterGasSpec: QuickSpec {
                     expect(gas.refunded).to(equal(250))
                 }
 
+                it("rounds the refund cap down at each hard fork") {
+                    let preLondon = HardFork.allCases.prefix(while: { $0 != .London })
+                    for fork in HardFork.allCases {
+                        var gas = Gas(limit: 1000)
+                        gas.recordRefund(refund: 300)
+                        expect(gas.recordCost(cost: 499)).to(beTrue())
+
+                        gas.setFinalRefund(isLondon: fork.isLondon())
+
+                        expect(gas.refunded).to(equal(preLondon.contains(fork) ? 249 : 99), description: "fork \(fork)")
+                    }
+                }
+
                 it("does not reduce refunded when it's less than maxRefund") {
                     var gas = Gas(limit: 1000)
                     gas.recordRefund(refund: 50)

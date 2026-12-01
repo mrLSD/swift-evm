@@ -31,10 +31,10 @@ and generated documentation here:
 
 ## Key Features
 
-*   **Yellow Paper and EELS Compliant:** Strict adherence to Ethereum protocol specifications; opcode semantics and gas are checked against [EELS][eels] for every supported hard fork.
+*   **Fork-aware execution:** The interpreter applies the selected fork's opcode and gas rules. Implemented instructions are checked against [EELS][eels].
 *   **Zero-Copy Architecture:** Optimized memory handling to minimize ARC overhead in hot execution paths.
 *   **Platform Agnostic:** Runs natively on **macOS**, **iOS**, **Linux**, and **WebAssembly (wasm32)** and many others.
-*   **Uncompromising Reliability:** The codebase maintains **100% unit test coverage**. Every opcode, edge case, and gas calculation path is rigorously tested, ensuring production-grade stability and correctness rarely seen in early-stage implementations.
+*   **Test coverage:** The project requires **100% test coverage** of implemented functionality. Opcode tests check results, gas costs, and failure conditions across fork boundaries.
 *   **Deterministic Execution:** 100% reproducible state transitions.
 *   **Modular Design:** Decoupled components (Gasometer, Stack, Memory, Interpreter) allowing for custom extensions and instrumentation.
 
@@ -74,7 +74,7 @@ The project targets the Ethereum specification upgrades listed below.
 | Component | Status | Notes |
 | :--- | :--- | :--- |
 | **Machine State** | ✅ Complete | Stack, Memory, Context, Gas |
-| **Opcode Logic** | ✅ Complete | Arithmetic, Bitwise, Control Flow, System |
+| **Opcode Logic** | 🔄 In Progress | Remaining instructions include the CALL and CREATE families and SELFDESTRUCT. |
 | **Runtime** | 🔄 In Progress | Transaction context, Block environment |
 | **Precompiles** | 🔄 In Progress | ECRecover, SHA256, RIPEMD160, Identity etc. |
 | **zkEVM** | 🔜 Planned | Guest program, Block validation & execution |
@@ -84,13 +84,23 @@ The project targets the Ethereum specification upgrades listed below.
 *  🔜 **Ethereum State Tests:** Planned full integration with the official Ethereum Test Suite (execution-spec-tests) to guarantee pixel-perfect consensus compatibility.
 
 
-### Hard Fork Support
-Targeting compliance with the following upgrades:
-*   ✅ **Berlin**
-*   ✅ **London**
-*   ✅ **Shanghai**
-*   ✅ **Cancun**
-*   🔜 **Prague / Osaka** (*Planned*)
+### Supported Ethereum hard forks
+
+- [x] Frontier
+- [x] Homestead
+- [x] Tangerine Whistle
+- [x] Spurious Dragon
+- [x] Byzantium
+- [x] Constantinople
+- [x] Istanbul
+- [x] Berlin
+- [x] London
+- [x] Paris (The Merge)
+- [x] Shanghai
+- [x] Cancun
+- [x] Prague
+- [x] Osaka
+- [ ] Amsterdam
 
 ---
 

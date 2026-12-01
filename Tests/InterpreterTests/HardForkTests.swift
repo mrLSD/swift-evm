@@ -105,6 +105,33 @@ final class InterpreterHardForkSpec: QuickSpec {
                 expect(HardFork.Prague.isPrague()).to(beTrue())
                 expect(HardFork.Osaka.isOsaka()).to(beTrue())
             }
+
+            it("disables each predicate on earlier forks and keeps it enabled on later forks") {
+                let rules: [(activation: HardFork, isActive: (HardFork) -> Bool)] = [
+                    (.Frontier, { $0.isFrontier() }),
+                    (.Homestead, { $0.isHomestead() }),
+                    (.Tangerine, { $0.isTangerine() }),
+                    (.SpuriousDragon, { $0.isSpuriousDragon() }),
+                    (.Byzantium, { $0.isByzantium() }),
+                    (.Constantinople, { $0.isConstantinople() }),
+                    (.Istanbul, { $0.isIstanbul() }),
+                    (.Berlin, { $0.isBerlin() }),
+                    (.London, { $0.isLondon() }),
+                    (.Paris, { $0.isParis() }),
+                    (.Shanghai, { $0.isShanghai() }),
+                    (.Cancun, { $0.isCancun() }),
+                    (.Prague, { $0.isPrague() }),
+                    (.Osaka, { $0.isOsaka() }),
+                ]
+
+                expect(rules.map(\.activation)).to(equal(HardFork.allCases))
+                for (activation, isActive) in rules {
+                    let earlier = HardFork.allCases.prefix(while: { $0 != activation })
+                    let later = HardFork.allCases.dropFirst(earlier.count + 1)
+                    expect(earlier.filter(isActive)).to(beEmpty(), description: "before \(activation)")
+                    expect(later.filter(isActive)).to(equal(Array(later)), description: "after \(activation)")
+                }
+            }
         }
     }
 }

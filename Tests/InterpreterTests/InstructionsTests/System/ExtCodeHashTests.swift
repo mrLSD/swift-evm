@@ -4,29 +4,6 @@ import PrimitiveTypes
 import Quick
 
 final class InstructionExtCodeHashSpec: QuickSpec {
-    class StateHandler: TestHandler {
-        let state: MemoryState
-
-        init(state: MemoryState) {
-            self.state = state
-        }
-
-        /// EIP-1052 from the state's facts: the hash first, balance and nonce only for codeless accounts.
-        override func codeHash(address: H160) -> H256 {
-            codeHashRequests.append(address)
-            let hash = state.codeHash(address: address)
-            guard hash == .KECCAK_EMPTY else {
-                return hash
-            }
-            let account = state.basic(address: address)
-            return account.balance.isZero && account.nonce == 0 ? .ZERO : hash
-        }
-
-        override func isStatic() -> Bool {
-            true
-        }
-    }
-
     // Rust sha3::Keccak256 of 0xef0100 followed by twenty 0x11 bytes.
     private static var delegationHash: H256 {
         try! H256.fromString(hex: "dfe7c7677e3d245aaff2e3e94db902f5fb37475eb611959c71ee641508dcf49a").get()
@@ -200,21 +177,23 @@ final class InstructionExtCodeHashSpec: QuickSpec {
             }
 
             it("distinguishes absent, empty, funded, nonce-only and code accounts through the backend") {
-                for (present, balance, nonce, codeHash, expected) in [
-                    (false, UInt64(0), UInt64(0), H256.KECCAK_EMPTY, H256.ZERO),
-                    (true, 0, 0, .KECCAK_EMPTY, .ZERO),
-                    (true, 1, 0, .KECCAK_EMPTY, .KECCAK_EMPTY),
-                    (true, 0, 1, .KECCAK_EMPTY, .KECCAK_EMPTY),
-                    (true, 0, 0, hash, hash)
+                for (present, balance, nonce, code, expected) in [
+                    (false, UInt64(0), UInt64(0), [UInt8](), H256.ZERO),
+                    (true, 0, 0, [], .ZERO),
+                    (true, 1, 0, [], .KECCAK_EMPTY),
+                    (true, 0, 1, [], .KECCAK_EMPTY),
+                    (true, 0, 0, Array("abc".utf8), hash)
                 ] {
                     let backend = MockBackend()
                     if present {
                         backend.accounts[address] = BasicAccount(balance: U256(from: balance), nonce: nonce)
                     }
-                    backend.codeHashes[address] = codeHash
+                    if !code.isEmpty {
+                        backend.codes[address] = code
+                    }
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
-                    let handler = StateHandler(state: state)
-                    let m = Machine(data: [], code: [Opcode.EXTCODEHASH.rawValue], gasLimit: 2600, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler)
+                    let executor = Executor(state: state, hardFork: .Prague)
+                    let m = Machine(data: [], code: [Opcode.EXTCODEHASH.rawValue], gasLimit: 2600, memoryLimit: 0, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Prague)
                     expect(m.stack.push(value: word)).to(beSuccess())
 
                     m.evalLoop()
@@ -222,40 +201,66 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                     expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                     expect(m.stack.data).to(equal([U256(from: expected)]))
                     expect(m.gas.remaining).to(equal(0))
+                    expect(backend.existsRequests).to(equal(code.isEmpty ? [address] : []))
+                    expect(backend.basicRequests).to(equal(present && code.isEmpty ? [address] : []))
+                    expect(backend.hasCodeRequests).to(beEmpty())
                     expect(backend.codeHashRequests).to(equal([address]))
-                    expect(backend.basicRequests).to(equal(codeHash == .KECCAK_EMPTY ? [address] : []))
                     expect(backend.codeRequests).to(beEmpty())
-                    expect(handler.codeRequests).to(beEmpty())
                     expect(state.accounts).to(beEmpty())
                 }
+            }
+
+            it("returns the sender's code hash before and after touching the account") {
+                let backend = MockBackend()
+                let state = MemoryState(gasLimit: 0, backend: backend, hardFork: .Berlin)
+                let executor = Executor(state: state, hardFork: .Berlin)
+                let code = [UInt8](repeating: Opcode.EXTCODEHASH.rawValue, count: 2)
+                let m = Machine(data: [], code: code, gasLimit: 2700, memoryLimit: 0, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Berlin)
+                let sender = U256(from: H256(from: backend.sender))
+                let expected = try! H256.fromString(hex: "4e4b4bb92618b6654d3c772ba45268ba364e65fb78ed2a6cd4898e1f3593bf21").get()
+
+                expect(m.stack.push(value: sender)).to(beSuccess())
+                m.step()
+                state.touch(address: backend.sender)
+                expect(m.stack.push(value: sender)).to(beSuccess())
+                m.evalLoop()
+
+                expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                expect(m.stack.data).to(equal([U256(from: expected), U256(from: expected)]))
+                expect(m.gas.remaining).to(equal(0))
             }
 
             it("reuses the raw empty hash and applies EIP-1052 to the current balance") {
                 let backend = MockBackend()
                 let state = MemoryState(gasLimit: 0, backend: backend, hardFork: .Berlin)
-                let handler = StateHandler(state: state)
-                let code = [UInt8](repeating: Opcode.EXTCODEHASH.rawValue, count: 3)
-                let m = Machine(data: [], code: code, gasLimit: 2800, memoryLimit: 0, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Berlin)
+                let executor = Executor(state: state, hardFork: .Berlin)
+                let code = [UInt8](repeating: Opcode.EXTCODEHASH.rawValue, count: 4)
+                let m = Machine(data: [], code: code, gasLimit: 2900, memoryLimit: 0, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Berlin)
 
                 expect(m.stack.push(value: word)).to(beSuccess())
                 m.step()
+                expect(backend.codeHashRequests).to(equal([address]))
 
                 state.enter(gasLimit: 0, isStatic: false)
                 state.deposit(address: address, value: U256(from: 1))
-                expect(m.stack.push(value: word)).to(beSuccess())
+                for _ in 0 ..< 2 {
+                    expect(m.stack.push(value: word)).to(beSuccess())
+                    m.step()
+                }
+                expect(backend.codeHashRequests).to(equal([address]))
 
-                m.step()
                 state.exitRevert()
                 expect(m.stack.push(value: word)).to(beSuccess())
 
                 m.evalLoop()
 
                 expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-                expect(m.stack.data).to(equal([.ZERO, U256(from: H256.KECCAK_EMPTY), .ZERO]))
+                let emptyHash = U256(from: H256.KECCAK_EMPTY)
+                expect(m.stack.data).to(equal([.ZERO, emptyHash, emptyHash, .ZERO]))
                 expect(m.gas.remaining).to(equal(0))
+                expect(backend.existsRequests).to(equal([address, address]))
                 expect(backend.codeHashRequests).to(equal([address]))
                 expect(backend.codeRequests).to(beEmpty())
-                expect(handler.codeHashRequests).to(equal([address, address, address]))
             }
 
             it("hashes the own delegation indicator in a static call without accessing its target") {
@@ -263,9 +268,10 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                 let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
                 let target = H160(from: [UInt8](repeating: 0x11, count: 20))
                 state.setCode(address: address, code: [0xef, 0x01, 0x00] + target.BYTES)
+                state.enter(gasLimit: 2600, isStatic: true)
 
-                let handler = StateHandler(state: state)
-                let m = Machine(data: [], code: [Opcode.EXTCODEHASH.rawValue], gasLimit: 2600, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler)
+                let executor = Executor(state: state, hardFork: .Prague)
+                let m = Machine(data: [], code: [Opcode.EXTCODEHASH.rawValue], gasLimit: 2600, memoryLimit: 0, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Prague)
                 expect(m.stack.push(value: word)).to(beSuccess())
 
                 m.evalLoop()
@@ -273,12 +279,14 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                 expect(m.stack.data).to(equal([U256(from: Self.delegationHash)]))
                 expect(m.gas.remaining).to(equal(0))
-                expect(handler.isStatic()).to(beTrue())
-                expect(handler.codeHashRequests).to(equal([address]))
+                expect(executor.isStatic()).to(beTrue())
+                expect(backend.existsRequests).to(beEmpty())
+                expect(backend.hasCodeRequests).to(beEmpty())
                 expect(backend.codeHashRequests).to(beEmpty())
                 expect(backend.basicRequests).to(equal([address]))
                 expect(backend.codeRequests).to(beEmpty())
                 expect(m.state.isCold(address: target)).to(beTrue())
+                expect(state.isCold(target)).to(beTrue())
             }
 
             #if TRACING

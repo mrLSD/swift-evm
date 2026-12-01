@@ -4,34 +4,6 @@ import PrimitiveTypes
 import Quick
 
 final class InstructionSStoreSpec: QuickSpec {
-    class FailingHandler: TestHandler {
-        override func setStorage(address: H160, index: H256, value: H256) -> Result<Void, Machine.ExitError> {
-            setStorageRequests.append((address, index, value))
-            return .failure(.OutOfFund)
-        }
-    }
-
-    class StateHandler: TestHandler {
-        let state: MemoryState
-
-        init(state: MemoryState) {
-            self.state = state
-        }
-
-        override func storage(address: H160, index: H256) -> H256 {
-            state.storage(address: address, index: index)
-        }
-
-        override func originalStorage(address: H160, index: H256) -> H256 {
-            state.originalStorage(address: address, index: index) ?? .ZERO
-        }
-
-        override func setStorage(address: H160, index: H256, value: H256) -> Result<Void, Machine.ExitError> {
-            state.setStorage(address: address, key: index, value: value)
-            return .success(())
-        }
-    }
-
     private static var context: Machine.Context {
         Machine.Context(targetAddress: TestHandler.address1, callerAddress: TestHandler.address2, callValue: .ZERO)
     }
@@ -237,27 +209,30 @@ final class InstructionSStoreSpec: QuickSpec {
                 }
             }
 
-            it("propagates a write failure without refunding or consuming operands") {
-                let handler = FailingHandler()
+            it("keeps a failed cold clear halted even though the warm retry would be affordable") {
+                let m = TestMachine.machine(opcode: .SSTORE, gasLimit: 4999, context: Self.context, hardFork: .London)
+                let handler = m.handler as! TestHandler
                 handler.storages[address] = [key: .MAX]
                 handler.originalStorages = handler.storages
-                let m = Machine(data: [], code: [Opcode.SSTORE.rawValue], gasLimit: 6000, memoryLimit: 0,
-                                context: Self.context, state: ExecutionState(), handler: handler, hardFork: .London)
                 expect(m.stack.push(value: .ZERO)).to(beSuccess())
                 expect(m.stack.push(value: word)).to(beSuccess())
 
                 m.evalLoop()
 
-                expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfFund))))
-                expect(m.stack.data).to(equal([.ZERO, word]))
-                expect(m.gas.remaining).to(equal(1000))
-                expect(m.gas.refunded).to(equal(0))
-                expect(handler.storages[address]?[key]).to(equal(.MAX))
-                expect(handler.setStorageRequests.count).to(equal(1))
+                expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
                 expect(m.pc).to(equal(0))
+                expect(m.state.isCold(address: address, index: key)).to(beFalse())
+
                 m.evalLoop()
-                expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfFund))))
-                expect(handler.setStorageRequests.count).to(equal(1))
+
+                expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
+                expect(m.pc).to(equal(0))
+                expect(m.stack.data).to(equal([.ZERO, word]))
+                expect(m.gas.remaining).to(equal(4999))
+                expect(m.gas.refunded).to(equal(0))
+                expect(handler.storageRequests.count).to(equal(1))
+                expect(handler.setStorageRequests).to(beEmpty())
+                expect(handler.storages[address]?[key]).to(equal(.MAX))
             }
 
             it("uses a negative frame refund when restoring a slot cleared by a parent") {
@@ -319,7 +294,7 @@ final class InstructionSStoreSpec: QuickSpec {
                 let backend = MockBackend()
                 backend.storages[address] = [key: .MAX]
                 let state = MemoryState(gasLimit: 100000, backend: backend, hardFork: .London)
-                let handler = StateHandler(state: state)
+                let handler = Executor(state: state, hardFork: .London)
                 let pushKey = [Opcode.PUSH32.rawValue] + key.BYTES
                 var code = [Opcode.PUSH1.rawValue, 0] + pushKey + [Opcode.SSTORE.rawValue]
                 code.append(Opcode.PUSH32.rawValue)
@@ -337,6 +312,32 @@ final class InstructionSStoreSpec: QuickSpec {
                 expect(m.gas.refunded).to(equal(2800))
                 expect(backend.storages[address]?[key]).to(equal(.MAX))
                 expect(state.originalStorage(address: address, index: key)).to(equal(.MAX))
+            }
+
+            it("prices a dirty slot against its transaction original when the backend already has a write") {
+                let backend = MockBackend()
+                backend.storages[address] = [key: .MAX]
+                let cases: [(key: H256, original: H256, refund: Int64)] = [(key, .MAX, 2800), (.ZERO, .ZERO, 19900)]
+                for item in cases {
+                    let lower = MemoryState(gasLimit: 10000, backend: backend, hardFork: .London)
+                    let dirty = H256(from: U256(from: 2))
+                    lower.setStorage(address: address, key: item.key, value: dirty)
+                    let state = MemoryState(gasLimit: 10000, backend: lower, hardFork: .London)
+                    let executor = Executor(state: state, hardFork: .London)
+                    let m = Machine(data: [], code: [Opcode.SSTORE.rawValue], gasLimit: 10000, memoryLimit: 0,
+                                    context: Self.context, state: ExecutionState(), handler: executor, hardFork: .London)
+                    expect(m.stack.push(value: U256(from: item.original))).to(beSuccess())
+                    expect(m.stack.push(value: U256(from: item.key))).to(beSuccess())
+
+                    m.evalLoop()
+
+                    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                    expect(m.stack.data).to(beEmpty())
+                    expect(m.gas.spent).to(equal(2200))
+                    expect(m.gas.refunded).to(equal(item.refund))
+                    expect(state.storage(address: address, index: item.key)).to(equal(item.original))
+                    expect(lower.storage(address: address, index: item.key)).to(equal(dirty))
+                }
             }
 
             #if TRACING

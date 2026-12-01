@@ -826,7 +826,7 @@ extension MemoryState: Backend {
         backend.isEmptyStorage(address: address)
     }
 
-    public func originalStorage(address: H160, index: H256) -> H256? {
+    public func originalStorage(address: H160, index: H256) -> H256 {
         knownOriginalStorage(address) ?? backend.originalStorage(address: address, index: index)
     }
 }

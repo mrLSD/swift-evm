@@ -57,13 +57,9 @@ enum SystemInstructions {
             return
         }
 
-        switch m.handler.setStorage(address: address, index: index, value: value) {
-        case .success:
-            m.gas.recordRefund(refund: GasCost.sstoreRefund(hardFork: m.hardFork, original: original, current: current, new: value))
-            m.stack.consume(count: 2)
-        case .failure(let error):
-            m.machineStatus = .Exit(.Error(error))
-        }
+        m.handler.setStorage(address: address, index: index, value: value)
+        m.gas.recordRefund(refund: GasCost.sstoreRefund(hardFork: m.hardFork, original: original, current: current, new: value))
+        m.stack.consume(count: 2)
     }
 
     /// EIP-1153: loads a word from the executing account's transient storage.
@@ -83,13 +79,9 @@ enum SystemInstructions {
 
         // Stack depth was verified above; this unwrap cannot fail.
         let index = H256(from: m.stackPeek(indexFromTop: 0)!)
-        switch m.handler.tload(address: m.context.targetAddress, index: index) {
-        case .success(let value):
-            m.stack.consume(count: 1)
-            m.stackPush(value: value)
-        case .failure(let error):
-            m.machineStatus = .Exit(.Error(error))
-        }
+        let value = m.handler.tload(address: m.context.targetAddress, index: index)
+        m.stack.consume(count: 1)
+        m.stackPush(value: value)
     }
 
     /// EIP-1153: stores a word in the executing account's transient storage.
@@ -115,12 +107,8 @@ enum SystemInstructions {
         // Stack depth was verified above; these unwraps cannot fail.
         let index = H256(from: m.stackPeek(indexFromTop: 0)!)
         let value = m.stackPeek(indexFromTop: 1)!
-        switch m.handler.tstore(address: m.context.targetAddress, index: index, value: value) {
-        case .success:
-            m.stack.consume(count: 2)
-        case .failure(let error):
-            m.machineStatus = .Exit(.Error(error))
-        }
+        m.handler.tstore(address: m.context.targetAddress, index: index, value: value)
+        m.stack.consume(count: 2)
     }
 
     /// Pushes the size of the current code onto the stack.
@@ -549,9 +537,7 @@ enum SystemInstructions {
             topics.append(m.stackPopH256()!)
         }
 
-        if case .failure(let err) = m.handler.log(address: m.context.targetAddress, topics: topics, data: data) {
-            m.machineStatus = .Exit(.Error(err))
-        }
+        m.handler.log(address: m.context.targetAddress, topics: topics, data: data)
     }
 
     /// Computes the Keccak-256 hash of a memory region and pushes the result onto the stack.

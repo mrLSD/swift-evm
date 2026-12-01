@@ -4,6 +4,14 @@ import PrimitiveTypes
 import Quick
 
 final class InstructionExtCodeCopySpec: QuickSpec {
+    private static var prices: [(fork: HardFork, coldCost: UInt64, tracksAccess: Bool)] {
+        let forks = HardFork.allCases
+        let tangerine = forks.drop(while: { $0 != .Tangerine })
+        return forks.prefix(while: { $0 != .Tangerine }).map { ($0, 20, false) }
+            + tangerine.prefix(while: { $0 != .Berlin }).map { ($0, 700, false) }
+            + tangerine.drop(while: { $0 != .Berlin }).map { ($0, 2600, true) }
+    }
+
     private static func pushExtCodeArguments(_ m: Machine, size: U256, codeOffset: U256 = .ZERO, memoryOffset: U256 = .ZERO, address: U256 = U256(from: H256(from: TestHandler.address1))) {
         expect(m.stack.push(value: size)).to(beSuccess())
         expect(m.stack.push(value: codeOffset)).to(beSuccess())
@@ -15,17 +23,12 @@ final class InstructionExtCodeCopySpec: QuickSpec {
         describe("Instruction EXTCODECOPY") {
             let address = TestHandler.address1
             let word = U256(from: H256(from: address))
-            let prices: [(HardFork, UInt64)] = [
-                (.Frontier, 20), (.Homestead, 20), (.Tangerine, 700), (.SpuriousDragon, 700),
-                (.Byzantium, 700), (.Constantinople, 700), (.Istanbul, 700), (.Berlin, 2600),
-                (.London, 2600), (.Paris, 2600), (.Shanghai, 2600), (.Cancun, 2600), (.Prague, 2600), (.Osaka, 2600)
-            ]
 
             it("charges exact access, copy and memory gas on every hard fork") {
-                for (fork, coldCost) in prices {
+                for (fork, coldCost, tracksAccess) in Self.prices {
                     for warm in [false, true] {
                         for (size, words) in [(0, 0), (1, 1), (31, 1), (32, 1), (33, 2)] {
-                            let accessCost = warm && coldCost == 2600 ? 100 : coldCost
+                            let accessCost = warm && tracksAccess ? 100 : coldCost
                             let cost: UInt64 = accessCost + UInt64(6 * words)
                             let m = TestMachine.machine(opcodes: [.EXTCODECOPY], gasLimit: cost, memoryLimit: 1024, hardFork: fork)
                             let handler = m.handler as! TestHandler
@@ -46,7 +49,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                             expect(m.gas.memoryGas.gasCost).to(equal(UInt64(3 * words)), description: detail)
                             expect(m.memory.get(offset: 0, size: size)).to(equal(Array(handler.codes[address]!.prefix(size))), description: detail)
                             expect(handler.codeRequests).to(equal(size == 0 ? [] : [address]), description: detail)
-                            expect(m.state.isCold(address: address)).to(equal(!warm && coldCost != 2600), description: detail)
+                            expect(m.state.isCold(address: address)).to(equal(!warm && !tracksAccess), description: detail)
                         }
                     }
                 }
@@ -237,6 +240,30 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                     expect(m.gas.remaining).to(equal(UInt64(remaining)))
                     expect(m.memory.effectiveLength).to(equal(0))
                     expect((m.handler as! TestHandler).codeRequests).to(beEmpty())
+                }
+            }
+
+            it("checks insufficient access, copy and memory gas on every hard fork") {
+                for (fork, coldCost, tracksAccess) in Self.prices {
+                    // Fail on account access, the second copy word, or memory expansion.
+                    let cases: [(UInt64, UInt64, UInt64)] = [
+                        (0, coldCost - 1, coldCost - 1), (33, coldCost + 5, coldCost + 5), (1, coldCost + 5, 2)
+                    ]
+                    for (size, limit, remaining) in cases {
+                        let m = TestMachine.machine(opcodes: [.EXTCODECOPY], gasLimit: limit, memoryLimit: 1024, hardFork: fork)
+                        Self.pushExtCodeArguments(m, size: U256(from: size))
+                        let original = m.stack.data
+                        let detail = "fork \(fork), size \(size), gas \(limit)"
+
+                        m.evalLoop()
+
+                        expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))), description: detail)
+                        expect(m.stack.data).to(equal(original), description: detail)
+                        expect(m.gas.remaining).to(equal(remaining), description: detail)
+                        expect(m.memory.effectiveLength).to(equal(0), description: detail)
+                        expect((m.handler as! TestHandler).codeRequests).to(beEmpty(), description: detail)
+                        expect(m.state.isCold(address: address)).to(equal(!tracksAccess), description: detail)
+                    }
                 }
             }
 

@@ -121,6 +121,38 @@ class InstructionBalanceSpec: QuickSpec {
                 expect(m.stack.length).to(equal(0))
                 expect(m.gas.remaining).to(equal(2980))
             }
+
+            it("charges the active tariff on the first and repeated account access") {
+                let address = U256(from: H256(from: TestHandler.address1))
+                let forks = HardFork.allCases
+                let tangerine = forks.drop(while: { $0 != .Tangerine })
+                let istanbul = tangerine.drop(while: { $0 != .Istanbul })
+                let eras: [(ArraySlice<HardFork>, UInt64, UInt64, Bool)] = [
+                    (forks.prefix(while: { $0 != .Tangerine }), 20, 20, false),
+                    (tangerine.prefix(while: { $0 != .Istanbul }), 400, 400, false),
+                    (istanbul.prefix(while: { $0 != .Berlin }), 700, 700, false),
+                    (istanbul.drop(while: { $0 != .Berlin }), 2600, 100, true)
+                ]
+                for (era, firstCost, repeatCost, tracksAccess) in eras {
+                    for fork in era {
+                        let m = TestMachine.machine(opcodes: [.BALANCE, .POP, .BALANCE], gasLimit: 3000, memoryLimit: 0, hardFork: fork)
+                        m.stackPush(value: address)
+                        m.stackPush(value: address)
+
+                        m.step()
+
+                        expect(m.gas.spent).to(equal(firstCost), description: "fork \(fork)")
+                        expect(m.stack.data).to(equal([address, U256(from: 5)]), description: "fork \(fork)")
+                        expect(m.state.isCold(address: TestHandler.address1)).to(equal(!tracksAccess), description: "fork \(fork)")
+
+                        m.evalLoop()
+
+                        expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: "fork \(fork)")
+                        expect(m.gas.spent).to(equal(firstCost + 2 + repeatCost), description: "fork \(fork)")
+                        expect(m.stack.data).to(equal([U256(from: 5)]), description: "fork \(fork)")
+                    }
+                }
+            }
         }
     }
 }

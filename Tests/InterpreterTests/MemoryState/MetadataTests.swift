@@ -168,13 +168,19 @@ final class MemoryStateMetadataSpec: QuickSpec {
 
                 it("does not depend on the hard fork or on the presence of the access journal") {
                     for fork in HardFork.allCases {
-                        var metadata = MemoryState.Metadata(gasometer: Gas(limit: 100), hardFork: fork)
-                        let before = metadata
+                        var metadata = MemoryState.Metadata(gasometer: Gas(limit: 104), hardFork: fork)
+                        metadata.accessAddress(addr1)
+                        let journal = metadata.accessedData()
 
                         let reserved = metadata.calcGasLimitAndRecord(targetGas: 40)
                         expect(reserved).to(equal(40), description: "fork \(fork)")
-                        expect(metadata.gasometer.remaining).to(equal(60), description: "fork \(fork)")
-                        if let journal = before.accessedData() {
+                        expect(metadata.gasometer.remaining).to(equal(64), description: "fork \(fork)")
+
+                        // The EIP-150 cap for a nested call would leave one of these 64 gas behind.
+                        let rest = metadata.calcGasLimitAndRecord(targetGas: 65)
+                        expect(rest).to(equal(64), description: "fork \(fork)")
+                        expect(metadata.gasometer.remaining).to(equal(0), description: "fork \(fork)")
+                        if let journal {
                             expect(metadata.accessedData()).to(equal(journal), description: "fork \(fork)")
                         } else {
                             expect(metadata.accessedData()).to(beNil(), description: "fork \(fork)")
