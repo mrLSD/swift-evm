@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-01
+
+`Executor` now implements `InterpreterHandler`, so a `Machine` can read accounts and apply opcode effects through the executor's active `MemoryState`. This release changes public storage and log callbacks. Custom handlers and backends need the updates listed under **Breaking Changes**. The executor initializer remains internal, and this release adds no public transaction execution entry point.
+
+### Breaking Changes
+- **`Backend.originalStorage(address:index:)` and `MemoryState.originalStorage(address:index:)` now return `H256` instead of `H256?`.** Return the slot's value at transaction entry, including zero for an absent slot. An immutable entry snapshot can use its regular storage lookup. A backend that tracks writes must retain the original value so `SSTORE` can price a later write or refund correctly. Callers can remove optional unwrapping. An explicit storage reset in the active substate or an ancestor still supplies zero ([#132]).
+- **`InterpreterHandler.tload(address:index:)` now returns `U256` instead of `Result<U256, Machine.ExitError>`.** Return the full transient word, or zero for an unset slot. Remove the switch over success and failure at call sites ([#132]).
+- **`InterpreterHandler.setStorage(address:index:value:)`, `tstore(address:index:value:)` and `log(address:topics:data:)` now return `Void` instead of `Result<Void, Machine.ExitError>`.** Record the write or append the event in the active substate and remove result handling at call sites. Hosts that used a storage or log callback to halt execution via `.failure` must move that decision outside the callback ([#132]).
+
+### Added
+- **State-backed opcode handler.** The same executor follows the active substate across entry, commit and revert. It reads balances, account code, current and original storage, and the static flag from `MemoryState`, and forwards transaction and block queries, including blob hashes and fees. A child commit merges storage writes and logs into its parent. A revert restores the parent's values and drops the child's logs ([#132]).
+- **Fork-aware account existence and code hashes.** `Backend.exists(address:)` reports raw presence, including a present empty account. The executor counts any present account before Spurious Dragon and excludes EIP-161 empty accounts from that fork onward. `Executor.codeHash(address:)` reads the account's own hash first, including the hash of an EIP-7702 designation. Only `KECCAK_EMPTY` needs an existence check. On forks supporting `EXTCODEHASH` (Constantinople onward), absent and empty accounts yield zero, while an account with empty code and a nonzero balance or nonce yields `KECCAK_EMPTY` ([#132]).
+
+### Changed
+- **Opcode validation and gas.** `Machine` checks operands, applicable fork and static restrictions, and gas before a storage write or log append. `SSTORE` records its refund after the write. `TLOAD` and `TSTORE` require Cancun, and `TSTORE` rejects a static frame. Direct executor calls to `tload` and `tstore` access the transient journal on any fork. The executor's pre-opcode hook leaves charging to `Machine.gas` ([#132]).
+- **Documentation and review tooling.** The README lists configured forks from Frontier through Osaka, marks Amsterdam as pending, and identifies the CALL and CREATE families and SELFDESTRUCT as outstanding. CodeRabbit's PR summary instructions were revised and automatic reviews and incremental re-reviews were disabled ([#132]).
+
+### Tests
+- **Executor integration.** Opcode tests now use the production handler for code hashes, storage and logs. They cover local and inherited account state, delegation hashes, original versus current slot values, full-width transient words, static-write rejection, child commit and rollback, and environment reads charged only to the machine ([#132]).
+- **Fork and gas boundaries.** Regression tests check fork predicates, `EXP` pricing at Spurious Dragon, first and repeated `BALANCE` access, and `EXTCODECOPY` failures at the access, copy and memory-expansion stages. Storage tests check refunds when restoring a dirty slot and that an out-of-gas cold clear stays halted. Other tests cover refund-cap rounding at London and reservation of the full remaining top-level gas budget ([#132]).
+
 ## [0.7.4] - 2026-11-29
 
 This release fixes a crash when parsing malformed Unicode input with `fromString(hex:)` on `U128`, `U256`, `U512` and `I256`. The parser now measures input length in UTF-8 bytes.
@@ -959,7 +980,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 
 
 <!-- Versions -->
-[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.7.4...HEAD
+[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/mrLSD/swift-evm/compare/v0.7.4...v0.8.0
 [0.7.4]: https://github.com/mrLSD/swift-evm/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/mrLSD/swift-evm/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/mrLSD/swift-evm/compare/v0.7.1...v0.7.2
@@ -1020,6 +1042,7 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 [0.1.0]: https://github.com/mrLSD/swift-evm/releases/tag/v0.1.0
 
 <!-- PRs -->
+[#132]: https://github.com/mrLSD/swift-evm/pull/132
 [#130]: https://github.com/mrLSD/swift-evm/pull/130
 [#128]: https://github.com/mrLSD/swift-evm/pull/128
 [#126]: https://github.com/mrLSD/swift-evm/pull/126
