@@ -17,29 +17,6 @@ final class Keccak256Spec: QuickSpec {
             }
 
             context("Keccak team known-answer tests") {
-                // Opt-in for release runs: the Keccak 1 GiB CI job sets the variable to 1; ordinary runs stay fast.
-                if ProcessInfo.processInfo.environment["EVM_KECCAK_EXTREMELY_LONG_KAT"] == "1" {
-                    it("matches ExtremelyLongMsgKAT_256 for one GiB") {
-                        let recipe = KeccakKAT.extremelyLong("ExtremelyLongMsgKAT_256")
-                        // Validate the official recipe before allocating the one-GiB buffer.
-                        guard recipe.repetitions == 16_777_216, recipe.text.count == 64 else {
-                            fail("ExtremelyLongMsgKAT_256 requires 16777216 repetitions of 64 bytes.")
-                            return
-                        }
-                        var message = [UInt8](repeating: 0, count: recipe.repetitions * recipe.text.count)
-                        message.withUnsafeMutableBytes { output in
-                            recipe.text.withUnsafeBytes { input in
-                                for offset in stride(from: 0, to: output.count, by: input.count) {
-                                    UnsafeMutableRawBufferPointer(rebasing: output[offset ..< offset + input.count])
-                                        .copyMemory(from: input)
-                                }
-                            }
-                        }
-                        let actual = message.withUnsafeBytes { Keccak256.hash($0) }
-                        expect(actual).to(equal(recipe.digest))
-                    }
-                }
-
                 it("reads the ExtremelyLongMsgKAT_256 recipe") {
                     // Keeps the recipe reader and fixture verified in ordinary runs; hashing the one-GiB message stays opt-in.
                     let recipe = KeccakKAT.extremelyLong("ExtremelyLongMsgKAT_256")
@@ -149,6 +126,34 @@ final class Keccak256Spec: QuickSpec {
                 }
             }
             #endif
+        }
+    }
+}
+
+final class Keccak256OneGiBSpec: QuickSpec {
+    override class func spec() {
+        guard ProcessInfo.processInfo.environment["EVM_KECCAK_EXTREMELY_LONG_KAT"] == "1" else { return }
+
+        describe("Keccak256") {
+            it("matches ExtremelyLongMsgKAT_256 for one GiB") {
+                let recipe = KeccakKAT.extremelyLong("ExtremelyLongMsgKAT_256")
+                // Validate the official recipe before allocating the one-GiB buffer.
+                guard recipe.repetitions == 16_777_216, recipe.text.count == 64 else {
+                    fail("ExtremelyLongMsgKAT_256 requires 16777216 repetitions of 64 bytes.")
+                    return
+                }
+                var message = [UInt8](repeating: 0, count: recipe.repetitions * recipe.text.count)
+                message.withUnsafeMutableBytes { output in
+                    recipe.text.withUnsafeBytes { input in
+                        for offset in stride(from: 0, to: output.count, by: input.count) {
+                            UnsafeMutableRawBufferPointer(rebasing: output[offset ..< offset + input.count])
+                                .copyMemory(from: input)
+                        }
+                    }
+                }
+                let actual = message.withUnsafeBytes { Keccak256.hash($0) }
+                expect(actual).to(equal(recipe.digest))
+            }
         }
     }
 }

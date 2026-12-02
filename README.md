@@ -53,10 +53,10 @@ A dependency-free, fixed-width integer library built for the EVM's 256-bit word 
 ### 2. `EVMCrypto` (Hashing)
 Keccak-256 for the `KECCAK256` opcode, exposed as `Keccak256.hash` over a raw byte buffer.
 *   **Two implementations:** CryptoSwift by default, or a native Keccak-f[1600] sponge selected by the `TinyKeccak` trait.
-*   **Verified against the Keccak team's KAT corpus:** every byte-aligned `ShortMsgKAT`/`LongMsgKAT` vector, all `MonteCarlo` checkpoints and, in a separate CI job, the one-GiB `ExtremelyLongMsgKAT` vector.
+*   **Verified against the Keccak team's KAT corpus:** every byte-aligned `ShortMsgKAT`/`LongMsgKAT` vector, all `MonteCarlo` checkpoints and the one-GiB `ExtremelyLongMsgKAT` vector.
 
 ### 3. `EVM` (Core Execution)
-The heart of the virtual machine.
+Use `import Interpreter` to access the `EVM` library product.
 *   **Interpreter:** Optimized opcode dispatch loop.
 *   **Stack:** Fixed-size, high-performance LIFO structure with boundary safety checks.
 *   **Memory:** Dynamic linear memory with gas-metered expansion logic.
@@ -167,21 +167,47 @@ We welcome contributions from EVM experts and systems engineers. To maintain the
 
 ### Development Environment
 
-The **Keccak 1 GiB** job of the Swift GitHub Actions workflow runs on every
-push and pull request to `master`, separately from the coverage matrix. It
-executes the committed `ExtremelyLongMsgKAT_256` recipe from the Keccak team's
-archive, 16 777 216 repetitions of a 64-byte text, against both backends in
-release mode. The one-GiB input is generated in memory; allow several GiB of
-available RAM for CryptoSwift's input copy. Ordinary test runs do not include it.
-To opt in locally on macOS, set `EVM_KECCAK_EXTREMELY_LONG_KAT=1` and use the
-job's release build and `xcrun xctest` commands. Selecting the entire
-`Keccak256Spec` lets Quick discover its dynamic examples and keeps unrelated
-assertion-trap tests out of this release run.
+On macOS, `Build & test package` runs the default configuration (CryptoSwift
+with tracing off). A suffix such as `- full tracing` or `- TinyKeccak` names
+the options enabled for that run. Each selected configuration builds the
+whole package in debug and release, runs the selected tests in debug,
+and uploads its coverage. Up to three configurations run at once. CI caches
+SwiftPM debug builds per toolchain, backend and trait combination. A Linux
+client builds all three library products in both modes and uses their public API.
 
-The full suite requires the debug assertion configuration: its trap tests
-capture `precondition` messages, which `-O` builds do not print, and Nimble's
-`throwAssertion()` can crash under `-O`. Run it with `swift test` (debug);
-release runs are limited to `Keccak256Spec` in the Keccak 1 GiB job.
+Changes under `Sources/` run the build and test matrix and one `Lint Swift`
+check. Changes limited to `Sources/Interpreter/`, `Tests/InterpreterTests/`,
+or `Tests/PrimitiveTypesTests/` run `InterpreterTests` and `PrimitiveTypesTests`
+in all three tracing configurations. The interpreter uses CryptoSwift for
+Keccak by default.
+Changes to `Sources/EVMCrypto/`, `Tests/EVMCryptoTests/`, `Sources/PrimitiveTypes/`,
+`Package.swift`, `Package.resolved`, the Swift workflow, or `.codecov.yml` run
+`EVMCryptoTests` on both Keccak backends.
+Changes limited to the three test targets run the selected builds and skip lint
+because SwiftLint excludes `Tests/`. A change to `.swiftlint.yml` alone runs lint.
+
+Pushes to `master` and PRs targeting it use the same file filters. Pushes
+compare the branch before and after the entire push. PRs compare the head
+with its merge base. A new commit cancels the previous run of that PR.
+Documentation-only changes skip the builds. Changes to Keccak, its tests
+and fixtures, PrimitiveTypes, package dependencies, or the workflow also run
+the one-GiB vector on both backends. Unknown paths or an unavailable diff
+trigger the full suite.
+Each job has a ten-minute limit. Branch protection can require `Verify CI results`,
+which succeeds when all selected jobs pass.
+
+The one-GiB jobs use the debug test bundles from the two builds without tracing.
+To reproduce locally on macOS, run these commands from the package root (use
+`--traits TinyKeccak` in both Swift commands for the native backend).
+CryptoSwift needs several GiB of RAM for the message and its input copy.
+
+```bash
+swift build -c debug --build-tests --disable-default-traits
+bin=$(swift build -c debug --show-bin-path --disable-default-traits)
+EVM_KECCAK_EXTREMELY_LONG_KAT=1 xcrun xctest -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$bin/SwiftEVMPackageTests.xctest"
+```
+
+The full suite needs debug assertions to verify trap messages.
 
 ```bash
 # Run test suite
