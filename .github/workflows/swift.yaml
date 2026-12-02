@@ -1,112 +1,265 @@
-# This workflow will build a Swift project
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-swift
-
 name: Swift
 
 on:
   push:
-    branches: [ "master" ]
+    branches: [master]
   pull_request:
-    branches: [ "master" ]
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swift-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      build: ${{ steps.paths.outputs.build }}
+      crypto_tests: ${{ steps.paths.outputs.crypto_tests }}
+      lint: ${{ steps.paths.outputs.lint }}
+      linux: ${{ steps.paths.outputs.linux }}
+      kat: ${{ steps.paths.outputs.kat }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        name: Select checks for changed files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+        run: |
+          range="$BASE..$HEAD_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            range="$BASE...$HEAD_SHA"
+          fi
+
+          build=true
+          linux=true
+          lint=true
+          crypto_tests=true
+          kat=true
+          # An unavailable diff keeps all checks enabled. Renames check both paths.
+          if [[ -n "$BASE" && -n "$HEAD_SHA" ]] &&
+              git diff --no-renames --name-only -z "$range" -- > "$RUNNER_TEMP/paths"; then
+            build=false
+            linux=false
+            lint=false
+            crypto_tests=false
+            kat=false
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                README.md|CHANGELOG.md|TODO.md|LICENSE|docs/*|.github/logo*.png|.coderabbit.yaml|.spi.yml|.gitignore) ;;
+                .swiftlint.yml) lint=true ;;
+                Tests/InterpreterTests/*|Tests/PrimitiveTypesTests/*) build=true ;;
+                Sources/Interpreter/*) build=true; linux=true; lint=true ;;
+                .github/ci/consumer/*) linux=true; lint=true ;;
+                .codecov.yml) build=true; crypto_tests=true ;;
+                Tests/EVMCryptoTests/*) build=true; crypto_tests=true; kat=true ;;
+                *) build=true; linux=true; lint=true; crypto_tests=true; kat=true; break ;;
+              esac
+            done < "$RUNNER_TEMP/paths"
+          fi
+          printf 'build=%s\nlint=%s\nkat=%s\nlinux=%s\n' "$build" "$lint" "$kat" "$linux" >> "$GITHUB_OUTPUT"
+          echo "crypto_tests=$crypto_tests" >> "$GITHUB_OUTPUT"
+
+  lint:
+    name: Lint Swift
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Lint
+        uses: docker://ghcr.io/realm/swiftlint@sha256:f47e083201e47a136cda5ae847595bfe00226c444ca226fa74fa5dc648a9b057 # 0.65.1
+        with:
+          args: lint --strict --no-cache
+
+  linux:
+    name: Build Linux client
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: swift:6.2.4-noble@sha256:27e5cc21c07d96c69772d5ac5051c96fbb5c0ea4732ffcc598f173d8a29e4670
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build a client of all three library products
+        working-directory: .github/ci/consumer
+        run: |
+          cp ../../../Package.resolved .
+          swift build -c debug
+          swift build -c release
+          "$(swift build -c debug --show-bin-path)/Consumer"
+
   build:
+    name: Build & test package${{ matrix.backend == 'TinyKeccak' && ' - TinyKeccak' || '' }}${{ matrix.tracing_suffix }}
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: macos-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
+        backend: ${{ fromJSON(needs.changes.outputs.crypto_tests == 'true' && '["CryptoSwift","TinyKeccak"]' || '["CryptoSwift"]') }}
+        tracing: ['off', basic, full]
         include:
-        - configuration: cryptoswift-disabled
-          swift_flags: "--disable-default-traits"
-        - configuration: cryptoswift-basic
-          swift_flags: "--traits Tracing"
-        - configuration: cryptoswift-full
-          swift_flags: "--traits TraceCallTrace,TraceGasCalculation,TraceStackInOut,TraceHideUnchanged,TraceHideMemory,TraceHideStack,TraceHideStorage,TraceStorageHexValue,TraceOpcodeHexValue"
-        - configuration: tiny-keccak-disabled
-          swift_flags: "--traits TinyKeccak"
-        - configuration: tiny-keccak-basic
-          swift_flags: "--traits TinyKeccak,Tracing"
-        - configuration: tiny-keccak-full
-          swift_flags: "--traits TinyKeccak,TraceCallTrace,TraceGasCalculation,TraceStackInOut,TraceHideUnchanged,TraceHideMemory,TraceHideStack,TraceHideStorage,TraceStorageHexValue,TraceOpcodeHexValue"
+          - tracing: full
+            tracing_suffix: ' - full tracing'
+            traits: TraceCallTrace,TraceGasCalculation,TraceStackInOut,TraceHideUnchanged,TraceHideMemory,TraceHideStack,TraceHideStorage,TraceStorageHexValue,TraceOpcodeHexValue
+          - tracing: basic
+            tracing_suffix: ' - Tracing'
+            traits: Tracing
     steps:
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select toolchain and traits
+        id: config
+        env:
+          BACKEND: ${{ matrix.backend }}
+          TRACING_TRAITS: ${{ matrix.traits }}
+        run: |
+          traits=$TRACING_TRAITS
+          if [[ "$BACKEND" == TinyKeccak ]]; then traits="TinyKeccak${traits:+,$traits}"; fi
+          flags=--disable-default-traits
+          if [[ -n "$traits" ]]; then flags="--traits $traits"; fi
+          echo "SWIFT_FLAGS=$flags" >> "$GITHUB_ENV"
+          { xcodebuild -version; swift --version; xcrun --show-sdk-path; pwd; echo "${ImageVersion:-}"; } | tee "$RUNNER_TEMP/toolchain"
+          echo "toolchain=$(shasum -a 256 "$RUNNER_TEMP/toolchain" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-    # Use the Swift toolchain bundled with the image's default Xcode: a
-    # standalone toolchain may be older than the SDK and fail to parse it.
-    - name: Show Swift version
-      run: |
-        xcodebuild -version
-        swift --version
+      - name: Cache SwiftPM debug build
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            .build/artifacts
+            .build/build.db
+            .build/checkouts
+            .build/repositories
+            .build/workspace-state.json
+            .build/*/debug/*
+            !.build/*/debug/codecov
+            !.build/*/debug/index
+          key: debug-v1-${{ runner.arch }}-${{ steps.config.outputs.toolchain }}-${{ matrix.backend }}-${{ matrix.tracing }}-${{ hashFiles('Package.swift', 'Package.resolved', '.github/workflows/swift.yaml') }}-${{ hashFiles('Sources/**', 'Tests/**') }}
+          restore-keys: |
+            debug-v1-${{ runner.arch }}-${{ steps.config.outputs.toolchain }}-${{ matrix.backend }}-${{ matrix.tracing }}-${{ hashFiles('Package.swift', 'Package.resolved', '.github/workflows/swift.yaml') }}-
 
-    - name: Build
-      run: swift build ${{ matrix.swift_flags }}
+      - name: Build debug and release
+        run: |
+          read -ra flags <<< "$SWIFT_FLAGS"
+          swift build -c debug "${flags[@]}"
+          swift build -c release "${flags[@]}"
 
-    - name: Install SwiftLint
-      run: brew install swiftlint
+      - name: Prepare debug Keccak bundle
+        if: needs.changes.outputs.kat == 'true' && matrix.tracing == 'off'
+        run: |
+          read -ra flags <<< "$SWIFT_FLAGS"
+          swift build -c debug --build-tests "${flags[@]}"
+          bin=$(swift build -c debug --show-bin-path "${flags[@]}")
+          tar -czf "$RUNNER_TEMP/keccak.tgz" -C "$GITHUB_WORKSPACE" \
+            "${bin#"$GITHUB_WORKSPACE"/}/SwiftEVMPackageTests.xctest" \
+            "${bin#"$GITHUB_WORKSPACE"/}/SwiftEVM_EVMCryptoTests.bundle"
+      - name: Upload debug Keccak bundle
+        if: needs.changes.outputs.kat == 'true' && matrix.tracing == 'off'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: keccak-${{ matrix.backend }}
+          path: ${{ runner.temp }}/keccak.tgz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
 
-    - name: Run SwiftLint
-      run: swiftlint
+      - name: Test debug and export LCOV
+        env:
+          RUN_CRYPTO_TESTS: ${{ needs.changes.outputs.crypto_tests }}
+        run: |
+          read -ra flags <<< "$SWIFT_FLAGS"
+          selection=()
+          if [[ "$RUN_CRYPTO_TESTS" == false ]]; then
+            # XCTest treats commas in Quick's readable example names as selector separators.
+            export QUICK_USE_ENCODED_TEST_SELECTOR_NAMES=1
+            selection=(--skip '^EVMCryptoTests\.')
+          fi
+          swift test -c debug --verbose --enable-code-coverage "${flags[@]}" "${selection[@]}"
+          bin=$(swift build -c debug --show-bin-path "${flags[@]}")
+          mkdir -p coverage
+          xcrun llvm-cov export -format=lcov \
+            "$bin/SwiftEVMPackageTests.xctest/Contents/MacOS/SwiftEVMPackageTests" \
+            -instr-profile="$bin/codecov/default.profdata" \
+            -ignore-filename-regex='(^|/)(\.build|Tests)/' > coverage/lcov.info
+          awk '
+            /^SF:/ { source = $0 ~ /^SF:(.*\/)?Sources\/.+\.swift$/ }
+            source && /^DA:[0-9]+,[0-9]+/ { found = 1; exit }
+            END { exit !found }
+          ' coverage/lcov.info
 
-    - name: Run tests
-      run: swift test --verbose --enable-code-coverage ${{ matrix.swift_flags }}
+      - name: Upload LCOV
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/lcov.info
+          disable_search: true
+          flags: swift
+          name: ${{ matrix.backend }}-${{ matrix.tracing }}
+          fail_ci_if_error: true
 
-    - name: Generate Coverage Report
-      run: |
-        mkdir -p coverage
-        BIN_PATH=$(swift build --show-bin-path)
-        TEST_BUNDLE=$(find "$BIN_PATH" -name "*.xctest" | head -n 1)
-        BINARY_NAME=$(basename "$TEST_BUNDLE" .xctest)
-        BINARY_PATH="$TEST_BUNDLE/Contents/MacOS/$BINARY_NAME"
-        echo "Binary path found: $BINARY_PATH"
-        xcrun llvm-cov export -format="lcov" "$BINARY_PATH" \
-          -instr-profile="$BIN_PATH/codecov/default.profdata" \
-          -ignore-filename-regex="\.build|Tests" \
-          > coverage/lcov.info
-        ls -la coverage/lcov.info
-
-    - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v4
-      env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}      
-      with:
-        files: coverage/lcov.info
-        flags: swift
-        name: codecov-${{ matrix.configuration }}
-        fail_ci_if_error: true
-
-  # Release-mode Keccak-256 check with the one-GiB KAT vector, which the debug suite skips.
   keccak:
-    name: Keccak 1 GiB (${{ matrix.backend }})
+    name: Test Keccak-256 - 1 GiB - ${{ matrix.backend }}
+    needs: [changes, build]
+    if: needs.changes.outputs.kat == 'true'
     runs-on: macos-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        include:
-        - backend: CryptoSwift
-          swift_flags: "--disable-default-traits"
-        - backend: TinyKeccak
-          swift_flags: "--traits TinyKeccak"
+        backend: [CryptoSwift, TinyKeccak]
     steps:
-    - uses: actions/checkout@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: keccak-${{ matrix.backend }}
+      - name: Run debug Keccak vector
+        env:
+          EVM_KECCAK_EXTREMELY_LONG_KAT: "1"
+        run: |
+          set -euo pipefail
+          tar -xzf keccak.tgz
+          xcrun xctest -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$GITHUB_WORKSPACE"/.build/*/debug/SwiftEVMPackageTests.xctest \
+            2>&1 | tee "$RUNNER_TEMP/keccak.log"
+          grep -E "^Test Case '.*Keccak256OneGiBSpec .*matches ExtremelyLongMsgKAT_256 for one GiB.* passed" "$RUNNER_TEMP/keccak.log"
 
-    - name: Show Swift version
-      run: |
-        xcodebuild -version
-        swift --version
-
-    - name: Run release Keccak tests including the one-GiB vector
-      shell: bash
-      env:
-        EVM_KECCAK_EXTREMELY_LONG_KAT: "1"
-      run: |
-        set -euo pipefail
-        # The shared test bundle uses @testable imports, including in release builds.
-        swift build --build-tests -c release -Xswiftc -enable-testing ${{ matrix.swift_flags }}
-        BIN_PATH=$(swift build --show-bin-path -c release ${{ matrix.swift_flags }})
-        xcrun xctest -XCTest EVMCryptoTests.Keccak256Spec "$BIN_PATH/SwiftEVMPackageTests.xctest" \
-          2>&1 | tee "$RUNNER_TEMP/keccak-tests.log"
-        # Quick discovers examples at runtime; require proof that the opt-in test actually ran.
-        grep -E "Test Case .*matches ExtremelyLongMsgKAT_256 for one GiB.* passed" "$RUNNER_TEMP/keccak-tests.log"
+  result:
+    name: Verify CI results
+    needs: [changes, lint, linux, build, keccak]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require each selected check to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            def expected($flag): {"true":"success", "false":"skipped"}[$flag];
+            .changes.outputs as $want |
+            .changes.result == "success" and
+            .lint.result   == expected($want.lint) and
+            .linux.result  == expected($want.linux) and
+            .build.result  == expected($want.build) and
+            .keccak.result == expected($want.kat)
+          ' <<< "$RESULTS"
