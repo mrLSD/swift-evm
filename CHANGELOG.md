@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-02
+
+`Executor` can now prepare a top-level message call to a non-precompile address from an initialized transaction state. Preparation returns an unstarted frame to the caller, which owns the frame and must close its substate. The new API is internal. Transaction execution and finalization remain outside this release.
+
+### Added
+- **Call preparation.** `Executor.callInner` reserves the lesser of the requested gas and the parent's remaining budget, without a 63/64 cap or value-transfer stipend. It selects code in the parent, opens a child substate, touches the context's target address, checks depth, then applies the supplied transfer. From Prague, code selection follows one EIP-7702 delegation and warms the delegate in the parent. The frame keeps the original code address as its tag, and the transfer credits its specified recipient ([#134]).
+- **Frame handoff and rollback.** Success returns `Capture.Trap` with a `TaggedRuntime`, including for empty code or a zero gas budget. Child depth 1024 is allowed. A deeper child or insufficient funds returns `Capture.Exit` with `CallTooDeep` or `OutOfFund` and empty output. Both failures revert the child and return its reserved gas exactly once. Account touches in the child roll back, while a delegate warmed in the parent stays warm ([#134]).
+
+### Changed
+- **Runtime initialization.** The internal `Runtime` initializer now passes an explicit hard fork and memory limit to `Machine`. Each prepared call gets fresh `ExecutionState`, the reserved gas, the supplied calldata and context, and the executor as its handler. The machine starts at program counter zero with an empty stack ([#134]).
+- **CodeRabbit summaries.** The repository configuration now requests the heading `## Summary by CodeRabbit` after a single horizontal rule, with optional sections nested below it. Updates reuse the existing separator ([#134]).
+
+### Tests
+- **Call preparation across forks.** Tests cover exact gas reservation and restoration, separate code, context and transfer addresses, zero-value and self-transfers, both sides of the depth limit, and retry after insufficient funds. Delegation cases check that pre-Prague frames receive the original designation and that, from Prague, delegate warmth survives rollback while the recipient's balance is restored ([#134]).
+- **Runtime ownership and limits.** Tests verify that releasing the caller's frame releases the runtime, retries get independent machine state, and the selected fork reaches the machine on every supported fork. A memory-limit test accepts a resize to the configured limit and rejects one byte beyond it ([#134]).
+
 ## [0.8.0] - 2026-12-01
 
 `Executor` now implements `InterpreterHandler`, so a `Machine` can read accounts and apply opcode effects through the executor's active `MemoryState`. This release changes public storage and log callbacks. Custom handlers and backends need the updates listed under **Breaking Changes**. The executor initializer remains internal, and this release adds no public transaction execution entry point.
@@ -980,7 +996,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 
 
 <!-- Versions -->
-[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/mrLSD/swift-evm/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/mrLSD/swift-evm/compare/v0.7.4...v0.8.0
 [0.7.4]: https://github.com/mrLSD/swift-evm/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/mrLSD/swift-evm/compare/v0.7.2...v0.7.3
@@ -1042,6 +1059,7 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 [0.1.0]: https://github.com/mrLSD/swift-evm/releases/tag/v0.1.0
 
 <!-- PRs -->
+[#134]: https://github.com/mrLSD/swift-evm/pull/134
 [#132]: https://github.com/mrLSD/swift-evm/pull/132
 [#130]: https://github.com/mrLSD/swift-evm/pull/130
 [#128]: https://github.com/mrLSD/swift-evm/pull/128
