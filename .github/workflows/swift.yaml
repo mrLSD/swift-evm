@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       build: ${{ steps.paths.outputs.build }}
+      crypto_tests: ${{ steps.paths.outputs.crypto_tests }}
       lint: ${{ steps.paths.outputs.lint }}
       linux: ${{ steps.paths.outputs.linux }}
       kat: ${{ steps.paths.outputs.kat }}
@@ -46,6 +47,7 @@ jobs:
           build=true
           linux=true
           lint=true
+          crypto_tests=true
           kat=true
           # An unavailable diff keeps all checks enabled. Renames check both paths.
           if [[ -n "$BASE" && -n "$HEAD_SHA" ]] &&
@@ -53,20 +55,23 @@ jobs:
             build=false
             linux=false
             lint=false
+            crypto_tests=false
             kat=false
             while IFS= read -r -d '' path; do
               case "$path" in
                 README.md|CHANGELOG.md|TODO.md|LICENSE|docs/*|.github/logo*.png|.coderabbit.yaml|.spi.yml|.gitignore) ;;
                 .swiftlint.yml) lint=true ;;
-                .codecov.yml|Tests/InterpreterTests/*|Tests/PrimitiveTypesTests/*) build=true ;;
+                Tests/InterpreterTests/*|Tests/PrimitiveTypesTests/*) build=true ;;
                 Sources/Interpreter/*) build=true; linux=true; lint=true ;;
                 .github/ci/consumer/*) linux=true; lint=true ;;
-                Tests/EVMCryptoTests/*) build=true; kat=true ;;
-                *) build=true; linux=true; lint=true; kat=true; break ;;
+                .codecov.yml) build=true; crypto_tests=true ;;
+                Tests/EVMCryptoTests/*) build=true; crypto_tests=true; kat=true ;;
+                *) build=true; linux=true; lint=true; crypto_tests=true; kat=true; break ;;
               esac
             done < "$RUNNER_TEMP/paths"
           fi
           printf 'build=%s\nlint=%s\nkat=%s\nlinux=%s\n' "$build" "$lint" "$kat" "$linux" >> "$GITHUB_OUTPUT"
+          echo "crypto_tests=$crypto_tests" >> "$GITHUB_OUTPUT"
 
   lint:
     name: Lint Swift
@@ -103,7 +108,7 @@ jobs:
           "$(swift build -c debug --show-bin-path)/Consumer"
 
   build:
-    name: Build & test package${{ matrix.backend_suffix }}${{ matrix.tracing_suffix }}
+    name: Build & test package${{ matrix.backend == 'TinyKeccak' && ' - TinyKeccak' || '' }}${{ matrix.tracing_suffix }}
     needs: changes
     if: needs.changes.outputs.build == 'true'
     runs-on: macos-latest
@@ -112,11 +117,9 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        backend: [CryptoSwift, TinyKeccak]
+        backend: ${{ fromJSON(needs.changes.outputs.crypto_tests == 'true' && '["CryptoSwift","TinyKeccak"]' || '["CryptoSwift"]') }}
         tracing: ['off', basic, full]
         include:
-          - backend: TinyKeccak
-            backend_suffix: ' - TinyKeccak'
           - tracing: full
             tracing_suffix: ' - full tracing'
             traits: TraceCallTrace,TraceGasCalculation,TraceStackInOut,TraceHideUnchanged,TraceHideMemory,TraceHideStack,TraceHideStorage,TraceStorageHexValue,TraceOpcodeHexValue
@@ -183,9 +186,17 @@ jobs:
           overwrite: true
 
       - name: Test debug and export LCOV
+        env:
+          RUN_CRYPTO_TESTS: ${{ needs.changes.outputs.crypto_tests }}
         run: |
           read -ra flags <<< "$SWIFT_FLAGS"
-          swift test -c debug --verbose --enable-code-coverage "${flags[@]}"
+          selection=()
+          if [[ "$RUN_CRYPTO_TESTS" == false ]]; then
+            # XCTest treats commas in Quick's readable example names as selector separators.
+            export QUICK_USE_ENCODED_TEST_SELECTOR_NAMES=1
+            selection=(--skip '^EVMCryptoTests\.')
+          fi
+          swift test -c debug --verbose --enable-code-coverage "${flags[@]}" "${selection[@]}"
           bin=$(swift build -c debug --show-bin-path "${flags[@]}")
           mkdir -p coverage
           xcrun llvm-cov export -format=lcov \

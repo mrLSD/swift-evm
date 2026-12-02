@@ -169,14 +169,21 @@ We welcome contributions from EVM experts and systems engineers. To maintain the
 
 On macOS, `Build & test package` runs the default configuration (CryptoSwift
 with tracing off). A suffix such as `- full tracing` or `- TinyKeccak` names
-the options enabled for that run. Each of the six configurations builds the
-whole package in debug and release, runs the ordinary test suite in debug,
+the options enabled for that run. Each selected configuration builds the
+whole package in debug and release, runs the selected tests in debug,
 and uploads its coverage. Up to three configurations run at once. CI caches
 SwiftPM debug builds per toolchain, backend and trait combination. A Linux
 client builds all three library products in both modes and uses their public API.
 
 Changes under `Sources/` run the build and test matrix and one `Lint Swift`
-check. Changes limited to the three test targets run the matrix and skip lint
+check. Changes limited to `Sources/Interpreter/`, `Tests/InterpreterTests/`,
+or `Tests/PrimitiveTypesTests/` run `InterpreterTests` and `PrimitiveTypesTests`
+in all three tracing configurations. The interpreter uses CryptoSwift for
+Keccak by default.
+Changes to `Sources/EVMCrypto/`, `Tests/EVMCryptoTests/`, `Sources/PrimitiveTypes/`,
+`Package.swift`, `Package.resolved`, the Swift workflow, or `.codecov.yml` run
+`EVMCryptoTests` on both Keccak backends.
+Changes limited to the three test targets run the selected builds and skip lint
 because SwiftLint excludes `Tests/`. A change to `.swiftlint.yml` alone runs lint.
 
 Pushes to `master` and PRs targeting it use the same file filters. Pushes
