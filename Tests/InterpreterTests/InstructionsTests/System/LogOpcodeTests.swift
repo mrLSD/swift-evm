@@ -207,7 +207,7 @@ final class InstructionLogSpec: QuickSpec {
                         let opcode = Opcode(rawValue: 0xa0 + UInt8(n))!
                         for hardFork in HardFork.allCases {
                             let state = MemoryState(gasLimit: base, backend: MockBackend(), hardFork: hardFork)
-                            let executor = Executor(state: state, hardFork: hardFork)
+                            let executor = Executor(state: state)
                             let m = Machine(data: [], code: [opcode.rawValue], gasLimit: base, memoryLimit: 0,
                                             context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: hardFork)
                             Self.pushArguments(m, offset: .ZERO, size: .ZERO, n: n)
@@ -352,7 +352,7 @@ final class InstructionLogSpec: QuickSpec {
             it("retains earlier substate logs until the caller applies commit, revert or discard") {
                 for ending in [Opcode.STOP, .REVERT, .INVALID] {
                     let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
-                    let executor = Executor(state: state, hardFork: .Berlin)
+                    let executor = Executor(state: state)
                     let previous = Log(address: TestHandler.address1, topics: [], data: [0xaa])
                     state.log(address: previous.address, topics: previous.topics, data: previous.data)
                     state.enter(gasLimit: 2000, isStatic: false)
@@ -385,7 +385,7 @@ final class InstructionLogSpec: QuickSpec {
 
             it("discards successful descendant logs when their parent reverts") {
                 let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
-                let executor = Executor(state: state, hardFork: .Berlin)
+                let executor = Executor(state: state)
                 let rootLog = Log(address: TestHandler.address1, topics: [], data: [0xaa])
                 state.log(address: rootLog.address, topics: rootLog.topics, data: rootLog.data)
                 state.enter(gasLimit: 3000, isStatic: false)
@@ -407,7 +407,7 @@ final class InstructionLogSpec: QuickSpec {
 
             it("inherits static mode through substates even when the child requests a mutable call") {
                 let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
-                let executor = Executor(state: state, hardFork: .Berlin)
+                let executor = Executor(state: state)
                 state.enter(gasLimit: 3000, isStatic: true)
                 state.enter(gasLimit: 2000, isStatic: false)
                 let m = Machine(data: [], code: [Opcode.LOG0.rawValue], gasLimit: 2000, memoryLimit: 0,

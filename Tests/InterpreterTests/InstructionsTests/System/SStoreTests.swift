@@ -294,7 +294,7 @@ final class InstructionSStoreSpec: QuickSpec {
                 let backend = MockBackend()
                 backend.storages[address] = [key: .MAX]
                 let state = MemoryState(gasLimit: 100000, backend: backend, hardFork: .London)
-                let handler = Executor(state: state, hardFork: .London)
+                let handler = Executor(state: state)
                 let pushKey = [Opcode.PUSH32.rawValue] + key.BYTES
                 var code = [Opcode.PUSH1.rawValue, 0] + pushKey + [Opcode.SSTORE.rawValue]
                 code.append(Opcode.PUSH32.rawValue)
@@ -323,7 +323,7 @@ final class InstructionSStoreSpec: QuickSpec {
                     let dirty = H256(from: U256(from: 2))
                     lower.setStorage(address: address, key: item.key, value: dirty)
                     let state = MemoryState(gasLimit: 10000, backend: lower, hardFork: .London)
-                    let executor = Executor(state: state, hardFork: .London)
+                    let executor = Executor(state: state)
                     let m = Machine(data: [], code: [Opcode.SSTORE.rawValue], gasLimit: 10000, memoryLimit: 0,
                                     context: Self.context, state: ExecutionState(), handler: executor, hardFork: .London)
                     expect(m.stack.push(value: U256(from: item.original))).to(beSuccess())

@@ -60,43 +60,49 @@ public class MemoryState {
         /// for various purposes such as gas calculation, access control, etc.
         let depth: UInt?
 
-        /// Optional accessed data struct. This struct can be used to track the state of accessed data during
-        /// execution and can be used for various purposes such as gas calculation, access control, etc.
-        /// The presence of this struct indicates that the current execution context is a Berlin hard fork or later, where
-        /// access lists are introduced.
-        var accessed: Accessed?
+        /// Optional access journal for the current frame. From Berlin onward it records warmed account addresses
+        /// and storage slots for cold and warm gas accounting (EIP-2929). From Prague it also caches resolved
+        /// delegation targets (EIP-7702). Before Berlin the journal is `nil`.
+        private(set) var accessed: Accessed?
 
-        /// Initialize `Metadata` with predefined static call flag and optional depth.
+        /// The transaction's hard fork. Every child inherits this value, so the same rules govern execution
+        /// and the presence of the access journal throughout the call tree.
+        let hardFork: HardFork
+
+        /// Initializes root metadata with the supplied gasometer. The root starts outside a static call
+        /// with no call depth. From Berlin onward its journal starts empty and can be warmed before execution.
+        ///
+        /// - Parameters:
+        ///   - gasometer: The gas budget and accounting state for the root.
+        ///   - hardFork: The execution rules for the transaction and all its frames.
         public init(gasometer: Gas, hardFork: HardFork) {
-            self.accessed = hardFork.isBerlin() ? Accessed() : nil
-            self.gasometer = gasometer
-            self.depth = nil
-            self.isStatic = false
+            self.init(gasometer: gasometer, isStatic: false, depth: nil, hardFork: hardFork)
         }
 
-        /// Initialize `Metadata` with predefined gasometer, static call flag, optional depth and optional accessed data struct.
-        public init(gasometer: Gas, isStatic: Bool, depth: UInt?, accessed: Accessed?) {
+        /// Initializes frame metadata with the given gasometer, static-call flag and optional depth.
+        /// A `nil` depth denotes the root. The fork determines whether the frame starts with an empty access journal.
+        init(gasometer: Gas, isStatic: Bool, depth: UInt?, hardFork: HardFork) {
             self.gasometer = gasometer
-            self.depth = depth
             self.isStatic = isStatic
-            self.accessed = accessed
+            self.depth = depth
+            self.hardFork = hardFork
+            self.accessed = hardFork.isBerlin() ? Accessed() : nil
         }
 
-        /// Swallow commit implements part of logic for execution `exitCommit`:
-        /// - Record opcode stipend.
-        /// - Record an explicit refund.
-        /// - Merge warmed accounts and storages
+        /// Applies the child's metadata to the parent as part of `MemoryState.exitCommit()`.
+        ///
+        /// - Credits the child's remaining gas back to the parent.
+        /// - Adds the child's gas refund to the parent's refund counter.
+        /// - Merges warmed account addresses, storage slots and cached delegation targets when both frames
+        ///   have an access journal. The child's target wins for an authority present in both journals.
+        ///
+        /// Gas and refund are accounted for even when the parent has no journal. In that case its journal stays `nil`.
         public mutating func swallowCommit(from other: borrowing Self) {
             gasometer.recordStipend(stipend: other.gasometer.remaining)
             gasometer.recordRefund(refund: other.gasometer.refunded)
 
-            // Optimized merge warmed accounts and storages
             if let otherAccessed = other.accessed {
-                if accessed == nil {
-                    accessed = otherAccessed
-                } else {
-                    accessed?.merge(with: otherAccessed)
-                }
+                accessed?.merge(with: otherAccessed)
             }
         }
 
@@ -123,14 +129,23 @@ public class MemoryState {
             return gasLimit
         }
 
-        /// Create a child `Metadata` with a fresh gasometer, propagated static flag, incremented depth, and reset
-        /// accessed data when present.
+        /// Creates child metadata with a fresh gasometer on the parent's hard fork. The first child of the
+        /// root has depth zero, and each subsequent level increments the depth. A static parent always produces
+        /// a static child.
+        ///
+        /// From Berlin the child starts with an empty local journal. Accesses recorded by ancestors remain
+        /// visible through the parent chain. Committing merges the child's entries. Reverting discards them.
+        ///
+        /// - Parameters:
+        ///   - gasLimit: The gas available to the child frame.
+        ///   - isStatic: Whether the new call requests static execution.
+        /// - Returns: The metadata for the new child frame.
         public func spitChild(gasLimit: UInt64, isStatic: Bool) -> Self {
             return Self(
                 gasometer: Gas(limit: gasLimit),
                 isStatic: isStatic || self.isStatic,
                 depth: depth.map { $0 + 1 } ?? 0,
-                accessed: accessed.map { _ in Accessed() }
+                hardFork: hardFork
             )
         }
 
