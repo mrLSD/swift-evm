@@ -167,12 +167,17 @@ We welcome contributions from EVM experts and systems engineers. To maintain the
 
 ### Development Environment
 
-On macOS, CI builds each Keccak backend with tracing off, basic tracing, and
-all tracing traits. Up to three matrix jobs run at once. Each configuration
-builds the library in debug and release, runs the tests in debug, and uploads
-its coverage. CI caches SwiftPM debug builds per toolchain, backend and trait
-combination. A Linux client builds all three
-library products in both modes and uses their public API. SwiftLint runs once.
+On macOS, `Build & test package` runs the default configuration (CryptoSwift
+with tracing off). A suffix such as `- full tracing` or `- TinyKeccak` names
+the options enabled for that run. Each of the six configurations builds the
+whole package in debug and release, runs the ordinary test suite in debug,
+and uploads its coverage. Up to three configurations run at once. CI caches
+SwiftPM debug builds per toolchain, backend and trait combination. A Linux
+client builds all three library products in both modes and uses their public API.
+
+Changes under `Sources/` run the build and test matrix and one `Lint Swift`
+check. Changes limited to the three test targets run the matrix and skip lint
+because SwiftLint excludes `Tests/`. A change to `.swiftlint.yml` alone runs lint.
 
 Pushes to `master` and PRs targeting it use the same file filters. Pushes
 compare the branch before and after the entire push. PRs compare the head
