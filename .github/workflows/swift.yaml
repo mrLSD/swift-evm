@@ -236,14 +236,12 @@ jobs:
       - name: Run debug Keccak vector
         env:
           EVM_KECCAK_EXTREMELY_LONG_KAT: "1"
-          QUICK_USE_ENCODED_TEST_SELECTOR_NAMES: "1"
         run: |
           set -euo pipefail
           tar -xzf keccak.tgz
-          example=Keccak256__Keccak_team_known_answer_tests__matches_ExtremelyLongMsgKAT_256_for_one_GiB
-          xcrun xctest -XCTest "EVMCryptoTests.Keccak256Spec/$example" .build/*/debug/SwiftEVMPackageTests.xctest \
+          xcrun xctest -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$GITHUB_WORKSPACE"/.build/*/debug/SwiftEVMPackageTests.xctest \
             2>&1 | tee "$RUNNER_TEMP/keccak.log"
-          grep -F " $example]' passed" "$RUNNER_TEMP/keccak.log"
+          grep -E "^Test Case '.*Keccak256OneGiBSpec .*matches ExtremelyLongMsgKAT_256 for one GiB.* passed" "$RUNNER_TEMP/keccak.log"
 
   result:
     name: Verify CI results

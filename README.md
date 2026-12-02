@@ -204,9 +204,7 @@ CryptoSwift needs several GiB of RAM for the message and its input copy.
 ```bash
 swift build -c debug --build-tests --disable-default-traits
 bin=$(swift build -c debug --show-bin-path --disable-default-traits)
-example=Keccak256__Keccak_team_known_answer_tests__matches_ExtremelyLongMsgKAT_256_for_one_GiB
-EVM_KECCAK_EXTREMELY_LONG_KAT=1 QUICK_USE_ENCODED_TEST_SELECTOR_NAMES=1 \
-  xcrun xctest -XCTest "EVMCryptoTests.Keccak256Spec/$example" "$bin/SwiftEVMPackageTests.xctest"
+EVM_KECCAK_EXTREMELY_LONG_KAT=1 xcrun xctest -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$bin/SwiftEVMPackageTests.xctest"
 ```
 
 The full suite needs debug assertions to verify trap messages.
