@@ -1,15 +1,18 @@
 import PrimitiveTypes
 
-/// Owner of the state that message calls run over. Every rule is selected by `hardFork`, from Frontier
-/// onward; there is no separate configuration. The caller keeps `hardFork` consistent with the state's
-/// metadata, whose `accessed` data exists from Berlin.
+/// Owner of the state that message calls run over. Every rule is selected by `hardFork`, from Frontier onward.
+/// The transaction's metadata supplies the fork for both the state's access journal and the runtimes
+/// prepared by this executor.
 public final class Executor {
     /// EVM call depth limit: 1024
     static let callStackLimit: UInt = 1024
     /// Current substate. `enter`/`exit` keep the object identity, so the reference never changes.
     let state: MemoryState
-    /// Hard fork of the whole execution; passed explicitly to every runtime.
-    let hardFork: HardFork
+    /// Hard fork of the whole execution, read from the current frame's metadata and passed explicitly to every runtime.
+    var hardFork: HardFork {
+        state.metadata.hardFork
+    }
+
     /// Memory limit of every machine created by this executor.
     let memoryLimit: Int
 
@@ -25,9 +28,13 @@ public final class Executor {
         let inner: Runtime
     }
 
-    init(state: MemoryState, hardFork: HardFork, memoryLimit: Int = Int.max) {
+    /// Creates an executor over the supplied state, preserving its current substate and access journal.
+    ///
+    /// - Parameters:
+    ///   - state: The transaction state whose metadata selects the execution rules.
+    ///   - memoryLimit: The maximum memory size in bytes for each machine created by this executor.
+    init(state: MemoryState, memoryLimit: Int = Int.max) {
         self.state = state
-        self.hardFork = hardFork
         self.memoryLimit = memoryLimit
     }
 

@@ -222,7 +222,7 @@ final class MemoryStateSpec: QuickSpec {
 
                     expect(state.getAuthorityTargetRecursive(authority: a)).to(beNil())
                     expect(state.getAuthorityTarget(authority: a)).to(beNil())
-                    let executor = Executor(state: state, hardFork: .Prague)
+                    let executor = Executor(state: state)
                     expect(executor.authorityCode(codeAddress: a)).to(equal(ownCode))
                     expect(state.isCold(b)).to(beTrue())
                 }
@@ -1569,7 +1569,7 @@ final class MemoryStateSpec: QuickSpec {
 
                     expect(parentState.isAuthorityCold(address: addr1)).to(beNil())
                     expect(childState.isAuthorityCold(address: addr1)).to(beNil())
-                    parentState.metadata.accessed?.setAccessAddress(addr2)
+                    parentState.metadata.accessAddress(addr2)
                     expect(parentState.isAuthorityCold(address: addr1)).to(beNil())
 
                     parentState.metadata.addAuthority(authority: addr1, address: addr2)
@@ -1583,7 +1583,7 @@ final class MemoryStateSpec: QuickSpec {
                     expect(parentState.isAuthorityCold(address: addr2)).to(beNil())
                     expect(childState.isAuthorityCold(address: addr2)).to(beTrue())
 
-                    childState.metadata.accessed?.setAccessAddress(addr1)
+                    childState.metadata.accessAddress(addr1)
                     expect(childState.isAuthorityCold(address: addr1)).to(beFalse())
                 }
             }
@@ -1843,7 +1843,7 @@ final class MemoryStateSpec: QuickSpec {
                             childGas.recordRefund(refund: 25)
                             state.metadata = MemoryState.Metadata(
                                 gasometer: childGas, isStatic: state.metadata.isStatic,
-                                depth: state.metadata.depth, accessed: state.metadata.accessedData()
+                                depth: state.metadata.depth, hardFork: state.metadata.hardFork
                             )
                             state.metadata.accessAddress(addr2)
                             state.metadata.accessStorage(address: addr1, key: key2)
@@ -1852,6 +1852,7 @@ final class MemoryStateSpec: QuickSpec {
                             exit.apply(state)
 
                             let hasJournal = journalForks.contains(fork)
+                            expect(state.metadata.hardFork).to(equal(fork), description: detail)
                             expect(state.parent).to(beNil(), description: detail)
                             expect(state.metadata.gasometer.remaining).to(equal(exit.remaining), description: detail)
                             expect(state.metadata.gasometer.refunded).to(equal(exit.refund), description: detail)
@@ -1942,7 +1943,7 @@ final class MemoryStateSpec: QuickSpec {
                     // Spend some parent gas so remaining < limit and stipend doesn't get clamped
                     var parentGas = Gas(limit: 10000)
                     _ = parentGas.recordCost(cost: 5000) // 5000 left
-                    let parentMetadata = MemoryState.Metadata(gasometer: parentGas, isStatic: false, depth: nil, accessed: MemoryState.Accessed())
+                    let parentMetadata = MemoryState.Metadata(gasometer: parentGas, isStatic: false, depth: nil, hardFork: .Berlin)
                     let state = MemoryState(metadata: parentMetadata, backend: backend)
 
                     // Parent state: log, account, storage, deletes
@@ -1962,7 +1963,7 @@ final class MemoryStateSpec: QuickSpec {
                     // Use some gas in substate so swallowRevert merges only stipend
                     var subGas = Gas(limit: 4000)
                     _ = subGas.recordCost(cost: 1000) // 3000 left
-                    state.metadata = MemoryState.Metadata(gasometer: subGas, isStatic: false, depth: 0, accessed: MemoryState.Accessed())
+                    state.metadata = MemoryState.Metadata(gasometer: subGas, isStatic: false, depth: 0, hardFork: .Berlin)
 
                     state.exitRevert()
 
@@ -1986,7 +1987,7 @@ final class MemoryStateSpec: QuickSpec {
 
                     var parentGas = Gas(limit: 10000)
                     _ = parentGas.recordCost(cost: 5000) // 5000 left
-                    let parentMetadata = MemoryState.Metadata(gasometer: parentGas, isStatic: false, depth: nil, accessed: MemoryState.Accessed())
+                    let parentMetadata = MemoryState.Metadata(gasometer: parentGas, isStatic: false, depth: nil, hardFork: .Berlin)
                     let state = MemoryState(metadata: parentMetadata, backend: backend)
 
                     state.log(address: addr1, topics: [], data: [0x01])
@@ -2003,7 +2004,7 @@ final class MemoryStateSpec: QuickSpec {
 
                     var subGas = Gas(limit: 4000)
                     _ = subGas.recordCost(cost: 1000)
-                    state.metadata = MemoryState.Metadata(gasometer: subGas, isStatic: false, depth: 0, accessed: MemoryState.Accessed())
+                    state.metadata = MemoryState.Metadata(gasometer: subGas, isStatic: false, depth: 0, hardFork: .Berlin)
 
                     state.exitDiscard()
 

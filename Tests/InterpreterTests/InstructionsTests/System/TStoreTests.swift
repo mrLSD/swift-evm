@@ -247,7 +247,7 @@ final class InstructionTStoreSpec: QuickSpec {
                 let backend = MockBackend()
                 backend.storages[address] = [key: .MAX]
                 let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Cancun)
-                let handler = Executor(state: state, hardFork: .Cancun)
+                let handler = Executor(state: state)
                 let other = H256(from: (0 ..< 32).map { UInt8(0xff - $0) })
                 let stored = U256(from: 0x1234)
                 let push32: (H256) -> [UInt8] = { [Opcode.PUSH32.rawValue] + $0.BYTES }
@@ -278,7 +278,7 @@ final class InstructionTStoreSpec: QuickSpec {
                 for ending in [Opcode.STOP, .REVERT, .INVALID] {
                     let backend = MockBackend()
                     let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Cancun)
-                    let handler = Executor(state: state, hardFork: .Cancun)
+                    let handler = Executor(state: state)
                     state.setTStorage(address: address, key: key, value: key)
                     state.enter(gasLimit: 106, isStatic: false)
                     let code: [UInt8] = [Opcode.TSTORE.rawValue, Opcode.PUSH1.rawValue, 0, Opcode.PUSH1.rawValue, 0, ending.rawValue]
