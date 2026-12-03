@@ -166,25 +166,6 @@ jobs:
           swift build -c debug "${flags[@]}"
           swift build -c release "${flags[@]}"
 
-      - name: Prepare debug Keccak bundle
-        if: needs.changes.outputs.kat == 'true' && matrix.tracing == 'off'
-        run: |
-          read -ra flags <<< "$SWIFT_FLAGS"
-          swift build -c debug --build-tests "${flags[@]}"
-          bin=$(swift build -c debug --show-bin-path "${flags[@]}")
-          tar -czf "$RUNNER_TEMP/keccak.tgz" -C "$GITHUB_WORKSPACE" \
-            "${bin#"$GITHUB_WORKSPACE"/}/SwiftEVMPackageTests.xctest" \
-            "${bin#"$GITHUB_WORKSPACE"/}/SwiftEVM_EVMCryptoTests.bundle"
-      - name: Upload debug Keccak bundle
-        if: needs.changes.outputs.kat == 'true' && matrix.tracing == 'off'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: keccak-${{ matrix.backend }}
-          path: ${{ runner.temp }}/keccak.tgz
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
-
       - name: Test debug and export LCOV
         env:
           EVM_RUN_CRYPTO_TESTS: ${{ needs.changes.outputs.crypto_tests }}
@@ -228,16 +209,21 @@ jobs:
       matrix:
         backend: [CryptoSwift, TinyKeccak]
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          name: keccak-${{ matrix.backend }}
-      - name: Run debug Keccak vector
+          persist-credentials: false
+      - name: Run release Keccak vector
         env:
+          BACKEND: ${{ matrix.backend }}
           EVM_KECCAK_EXTREMELY_LONG_KAT: "1"
         run: |
           set -euo pipefail
-          tar -xzf keccak.tgz
-          xcrun xctest -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$GITHUB_WORKSPACE"/.build/*/debug/SwiftEVMPackageTests.xctest \
+          flags=(--disable-default-traits)
+          if [[ "$BACKEND" == TinyKeccak ]]; then flags=(--traits TinyKeccak); fi
+          # The shared XCTest bundle contains @testable imports.
+          swift build -c release --build-tests -Xswiftc -enable-testing "${flags[@]}"
+          bin=$(swift build -c release --show-bin-path "${flags[@]}")
+          xcrun xctest -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$bin/SwiftEVMPackageTests.xctest" \
             2>&1 | tee "$RUNNER_TEMP/keccak.log"
           grep -E "^Test Case '.*Keccak256OneGiBSpec .*matches ExtremelyLongMsgKAT_256 for one GiB.* passed" "$RUNNER_TEMP/keccak.log"
 
