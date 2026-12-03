@@ -9,6 +9,8 @@ import Quick
 
 final class Keccak256Spec: QuickSpec {
     override class func spec() {
+        guard ProcessInfo.processInfo.environment["EVM_RUN_CRYPTO_TESTS"] != "false" else { return }
+
         describe("Keccak256") {
             it("hashes an empty raw buffer with a nil base address") {
                 let input = UnsafeRawBufferPointer(start: nil, count: 0)

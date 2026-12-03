@@ -187,16 +187,14 @@ jobs:
 
       - name: Test debug and export LCOV
         env:
-          RUN_CRYPTO_TESTS: ${{ needs.changes.outputs.crypto_tests }}
+          EVM_RUN_CRYPTO_TESTS: ${{ needs.changes.outputs.crypto_tests }}
         run: |
           read -ra flags <<< "$SWIFT_FLAGS"
-          selection=()
-          if [[ "$RUN_CRYPTO_TESTS" == false ]]; then
-            # XCTest treats commas in Quick's readable example names as selector separators.
-            export QUICK_USE_ENCODED_TEST_SELECTOR_NAMES=1
-            selection=(--skip '^EVMCryptoTests\.')
+          swift test -c debug --verbose --enable-code-coverage "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/swift-test.log"
+          if ! grep -Eq '^[[:space:]]*Executed [1-9][0-9]* tests?, with 0 failures' "$RUNNER_TEMP/swift-test.log"; then
+            echo "::error::XCTest did not report a nonempty successful test run"
+            exit 1
           fi
-          swift test -c debug --verbose --enable-code-coverage "${flags[@]}" "${selection[@]}"
           bin=$(swift build -c debug --show-bin-path "${flags[@]}")
           mkdir -p coverage
           xcrun llvm-cov export -format=lcov \
