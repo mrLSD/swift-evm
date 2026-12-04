@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-04
+
+The hard fork selected for a transaction now governs both its access journal and every call frame prepared by `Executor`. This patch release includes a source-breaking change for clients that construct frame metadata directly.
+
+### Breaking Changes
+- **Removed `MemoryState.Metadata.init(gasometer:isStatic:depth:accessed:)`.** Create root metadata with `init(gasometer:hardFork:)`. The root starts nonstatic with no depth. To seed its journal, use `accessAddress(_:)`, `accessStorage(address:key:)` and, for cached delegation targets, `addAuthority(authority:address:)` before passing the metadata to `MemoryState(metadata:backend:)`. Use `spitChild(gasLimit:isStatic:)` for child metadata or `enter(gasLimit:isStatic:)` to open a child on a live state. External callers can no longer inject an arbitrary depth or journal at initialization ([#137]).
+
+### Changed
+- **Fork inheritance.** Root metadata stores the selected `HardFork`, children inherit it, and the internal executor initializer now reads it from the supplied state. Each frame has no access journal before Berlin and starts with an empty local journal from Berlin onward. Metadata equality now distinguishes forks even when the gas and journal contents match. `HardFork` also conforms to `Sendable` ([#137]).
+- **Metadata commits.** `swallowCommit(from:)` merges access records only when both frames have journals. A parent without a journal keeps it absent even if passed separately constructed child metadata with a journal. The parent still receives the child's remaining gas and refund ([#137]).
+- **Path-based CI.** Swift checks are selected from the full push or PR diff. Documentation-only changes skip builds. Interpreter changes select the default Keccak backend across three tracing configurations. Crypto and shared primitive changes exercise both backends. Unknown paths or an unavailable diff select all checks. The macOS matrix builds debug and release, caches debug builds, checks for a nonempty successful debug test run and validates Swift source records before uploading LCOV. Strict lint runs once when selected, and `Verify CI results` checks the selected jobs. The README documents the check selection and the `Interpreter` module name for the `EVM` product ([#136], [#137]).
+
+### Tests
+- **Fork and journal consistency.** Tests cover executor and descendant fork selection from Frontier through Osaka, the Istanbul/Berlin journal boundary, unequal metadata on forks with identical journals, and direct commits between metadata values with and without journals in both directions ([#137]).
+- **Keccak and Linux integration.** The opt-in one-GiB vector has its own `Keccak256OneGiBSpec`. When selected, CI builds a release test bundle without tracing for each Keccak backend and requires the named vector to pass. A Linux consumer builds all three public library products in debug and release, then runs the debug executable to check the empty Keccak digest and the `STOP` opcode value ([#136], [#137]).
+
 ## [0.8.1] - 2026-12-02
 
 `Executor` can now prepare a top-level message call to a non-precompile address from an initialized transaction state. Preparation returns an unstarted frame to the caller, which owns the frame and must close its substate. The new API is internal. Transaction execution and finalization remain outside this release.
@@ -996,7 +1012,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 
 
 <!-- Versions -->
-[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/mrLSD/swift-evm/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/mrLSD/swift-evm/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/mrLSD/swift-evm/compare/v0.7.4...v0.8.0
 [0.7.4]: https://github.com/mrLSD/swift-evm/compare/v0.7.3...v0.7.4
@@ -1059,6 +1076,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 [0.1.0]: https://github.com/mrLSD/swift-evm/releases/tag/v0.1.0
 
 <!-- PRs -->
+[#137]: https://github.com/mrLSD/swift-evm/pull/137
+[#136]: https://github.com/mrLSD/swift-evm/pull/136
 [#134]: https://github.com/mrLSD/swift-evm/pull/134
 [#132]: https://github.com/mrLSD/swift-evm/pull/132
 [#130]: https://github.com/mrLSD/swift-evm/pull/130
