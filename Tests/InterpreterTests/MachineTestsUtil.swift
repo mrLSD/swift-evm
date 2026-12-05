@@ -11,6 +11,9 @@ class TestHandler: InterpreterHandler {
     static let address3: H160 = try! .fromString(hex: "9A6402EEa6d967dBd7609346c11A1702Db4E5003").get()
     static let testGasPrice: U256 = .init(from: 123)
     var logs: [Log] = []
+    var accessedAddresses: Set<H160> = []
+    var isColdRequests: [H160] = []
+    var warmTargetRequests: [H160] = []
     var codes: [H160: [UInt8]] = [:]
     var codeRequests: [H160] = []
     var codeHashes: [H160: H256] = [:]
@@ -44,6 +47,16 @@ class TestHandler: InterpreterHandler {
 
     func beforeOpcodeExecution(machine: Machine, opcode: Opcode?) -> Machine.ExitError? {
         return nil
+    }
+
+    func isCold(address: H160) -> Bool {
+        isColdRequests.append(address)
+        return !accessedAddresses.contains(address)
+    }
+
+    func warmTarget(address: H160) {
+        warmTargetRequests.append(address)
+        accessedAddresses.insert(address)
     }
 
     func balance(address: H160) -> U256 {
@@ -175,43 +188,24 @@ enum TestMachine {
         Machine.Context(targetAddress: H160.ZERO, callerAddress: H160.ZERO, callValue: U256.ZERO)
     }
 
-    /// Init simple Machine
-    static func machine(opcode: Opcode, gasLimit: UInt64) -> Machine {
-        Machine(data: [], code: [opcode.rawValue], gasLimit: gasLimit, context: defaultContext(), state: ExecutionState(), handler: TestHandler())
+    /// Creates a single-opcode Prague machine with optional call data and the default call context.
+    static func machine(data: [UInt8] = [], opcode: Opcode, gasLimit: UInt64) -> Machine {
+        Machine(data: data, code: [opcode.rawValue], gasLimit: gasLimit, memoryLimit: .max, context: defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague)
     }
 
-    /// Init simple Machine with Call Input Data
-    static func machine(data: [UInt8], opcode: Opcode, gasLimit: UInt64) -> Machine {
-        Machine(data: data, code: [opcode.rawValue], gasLimit: gasLimit, context: defaultContext(), state: ExecutionState(), handler: TestHandler())
-    }
-
-    /// Init Machine with Call Input Data and predefined code with array `Opcode` type and `memoryLimit`
-    static func machine(data: [UInt8], opcodes code: [Opcode], gasLimit: UInt64, memoryLimit: Int) -> Machine {
-        Machine(data: data, code: code.map(\.rawValue), gasLimit: gasLimit, memoryLimit: memoryLimit, context: defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: HardFork.latest())
-    }
-
-    /// Init Machine with predefined code with array `Opcode` type
-    static func machine(opcodes code: [Opcode], gasLimit: UInt64) -> Machine {
-        Machine(data: [], code: code.map(\.rawValue), gasLimit: gasLimit, context: defaultContext(), state: ExecutionState(), handler: TestHandler())
-    }
-
-    /// Init Machine with predefined code with array `Opcode` type and `memoryLimit`
-    static func machine(opcodes code: [Opcode], gasLimit: UInt64, memoryLimit: Int) -> Machine {
-        Machine(data: [], code: code.map(\.rawValue), gasLimit: gasLimit, memoryLimit: memoryLimit, context: defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: HardFork.latest())
-    }
-
-    /// Init Machine with predefined code with array `Opcode` type and `memoryLimit`, and hardFork
-    static func machine(opcodes code: [Opcode], gasLimit: UInt64, memoryLimit: Int, hardFork: HardFork) -> Machine {
-        Machine(data: [], code: code.map(\.rawValue), gasLimit: gasLimit, memoryLimit: memoryLimit, context: defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: hardFork)
+    /// Creates a machine from an opcode sequence and optional call data.
+    /// Tests can select a fork and memory limit explicitly. The defaults are Prague and `Int.max` bytes.
+    static func machine(data: [UInt8] = [], opcodes code: [Opcode], gasLimit: UInt64, memoryLimit: Int = .max, hardFork: HardFork = .Prague) -> Machine {
+        Machine(data: data, code: code.map(\.rawValue), gasLimit: gasLimit, memoryLimit: memoryLimit, context: defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: hardFork)
     }
 
     /// Init Machine with predefined code with raw data
     static func machine(rawCode code: [UInt8], gasLimit: UInt64) -> Machine {
-        Machine(data: [], code: code, gasLimit: gasLimit, context: defaultContext(), state: ExecutionState(), handler: TestHandler())
+        Machine(data: [], code: code, gasLimit: gasLimit, memoryLimit: .max, context: defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague)
     }
 
     static func machineWithContext(opcode: Opcode, gasLimit: UInt64, context: Machine.Context) -> Machine {
-        Machine(data: [], code: [opcode.rawValue], gasLimit: gasLimit, context: context, state: ExecutionState(), handler: TestHandler())
+        Machine(data: [], code: [opcode.rawValue], gasLimit: gasLimit, memoryLimit: .max, context: context, state: ExecutionState(), handler: TestHandler(), hardFork: .Prague)
     }
 
     static func machine(opcode: Opcode, gasLimit: UInt64, context: Machine.Context, hardFork: HardFork) -> Machine {

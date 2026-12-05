@@ -228,8 +228,8 @@ final class MCopySpec: QuickSpec {
             it("reports allocation failure before consuming operands or copying bytes") {
                 for initialized in [false, true] {
                     let memory = FailingAllocationMemory()
-                    let m = Machine(data: [], code: [Opcode.MCOPY.rawValue], gasLimit: 12,
-                                    context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), memory: memory)
+                    let m = Machine(data: [], code: [Opcode.MCOPY.rawValue], gasLimit: 12, memory: memory,
+                                    context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague)
                     if initialized {
                         expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                         expect(memory.set(offset: 0, value: [0xab], size: 1)).to(beSuccess())

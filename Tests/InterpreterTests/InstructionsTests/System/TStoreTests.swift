@@ -210,11 +210,11 @@ final class InstructionTStoreSpec: QuickSpec {
                     let handler = TestHandler()
                     let state = ExecutionState()
                     if warm {
-                        state.accessed.addresses.insert(address)
-                        state.accessed.storage.insert(.init(address: address, key: key))
+                        handler.warmTarget(address: address)
+                        state.warm(address: address, index: key)
                     }
-                    let addresses = state.accessed.addresses
-                    let storage = state.accessed.storage
+                    let addresses = handler.accessedAddresses
+                    let storage = state.accessedStorage
                     for value in [word, word, U256.MAX, .ZERO] {
                         let m = Machine(data: [], code: [Opcode.TSTORE.rawValue], gasLimit: 103, memoryLimit: 32,
                                         context: Self.context, state: state, handler: handler, hardFork: .Cancun)
@@ -235,8 +235,8 @@ final class InstructionTStoreSpec: QuickSpec {
                         expect(m.memory.get(offset: 0, size: 32)).to(equal(memory))
                         expect(m.gas.memoryGas).to(equal(memoryGas))
                         expect(handler.tstorages[address]).to(equal([key: value]))
-                        expect(state.accessed.addresses).to(equal(addresses))
-                        expect(state.accessed.storage).to(equal(storage))
+                        expect(handler.accessedAddresses).to(equal(addresses))
+                        expect(state.accessedStorage).to(equal(storage))
                     }
                     expect(handler.tstoreRequests.map(\.value)).to(equal([word, word, .MAX, .ZERO]))
                     expect(handler.tloadRequests).to(beEmpty())

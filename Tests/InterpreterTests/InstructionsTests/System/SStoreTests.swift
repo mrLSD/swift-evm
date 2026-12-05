@@ -58,8 +58,8 @@ final class InstructionSStoreSpec: QuickSpec {
                             expect(handler.storages[address]?[key]).to(equal(H256(from: U256(from: values[1]))), description: detail)
                             expect(handler.setStorageRequests.map(\.value)).to(equal(values.map { H256(from: U256(from: $0)) }), description: detail)
                             expect(handler.originalStorageRequests.count).to(equal(era == 0 ? 0 : 2), description: detail)
-                            expect(m.state.accessed.storage.count).to(equal(era >= 2 ? 1 : 0), description: detail)
-                            expect(m.state.accessed.addresses).to(beEmpty())
+                            expect(m.state.accessedStorage.count).to(equal(era >= 2 ? 1 : 0), description: detail)
+                            expect(handler.accessedAddresses).to(beEmpty())
                         }
                     }
                 }
@@ -108,7 +108,7 @@ final class InstructionSStoreSpec: QuickSpec {
                         expect(handler.storageRequests).to(beEmpty())
                         expect(handler.originalStorageRequests).to(beEmpty())
                         expect(handler.setStorageRequests).to(beEmpty())
-                        expect(m.state.accessed.storage).to(beEmpty())
+                        expect(m.state.accessedStorage).to(beEmpty())
                     }
                 }
             }
@@ -132,7 +132,7 @@ final class InstructionSStoreSpec: QuickSpec {
                         expect(handler.storageRequests).to(beEmpty())
                         expect(handler.originalStorageRequests).to(beEmpty())
                         expect(handler.setStorageRequests).to(beEmpty())
-                        expect(m.state.accessed.storage).to(beEmpty())
+                        expect(m.state.accessedStorage).to(beEmpty())
                     }
                 }
             }
@@ -158,7 +158,7 @@ final class InstructionSStoreSpec: QuickSpec {
                                 expect(handler.storageRequests).to(beEmpty())
                                 expect(handler.originalStorageRequests).to(beEmpty())
                                 expect(handler.setStorageRequests).to(beEmpty())
-                                expect(m.state.accessed.storage.count).to(equal(warm ? 1 : 0))
+                                expect(m.state.accessedStorage.count).to(equal(warm ? 1 : 0))
                             } else {
                                 let cost: UInt64 = fork == .Istanbul ? 800 : (warm ? 100 : 2200)
                                 expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
@@ -203,7 +203,7 @@ final class InstructionSStoreSpec: QuickSpec {
                             expect(m.gas.refunded).to(equal(10000))
                             expect(handler.setStorageRequests).to(beEmpty())
                             expect(handler.storages[address]?[key]).to(equal(.MAX))
-                            expect(m.state.accessed.storage.count).to(equal(warm || era >= 2 ? 1 : 0))
+                            expect(m.state.accessedStorage.count).to(equal(warm || era >= 2 ? 1 : 0))
                         }
                     }
                 }
@@ -253,7 +253,7 @@ final class InstructionSStoreSpec: QuickSpec {
                 expect(m.gas.remaining).to(equal(2201))
                 expect(m.gas.refunded).to(equal(-2000))
                 expect(handler.storages[address]?[key]).to(equal(.MAX))
-                expect(m.state.accessed.storage).to(beEmpty())
+                expect(m.state.accessedStorage).to(beEmpty())
             }
 
             it("shares slot warmth with SLOAD in both orders") {
@@ -270,8 +270,8 @@ final class InstructionSStoreSpec: QuickSpec {
                     expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                     expect(m.gas.spent).to(equal(first == .SLOAD ? 22111 : 22209))
                     expect(m.stack.data).to(equal(first == .SLOAD ? [] : [U256(from: 1)]))
-                    expect(m.state.accessed.storage.count).to(equal(1))
-                    expect(m.state.accessed.addresses).to(beEmpty())
+                    expect(m.state.accessedStorage.count).to(equal(1))
+                    expect((m.handler as! TestHandler).accessedAddresses).to(beEmpty())
                 }
             }
 

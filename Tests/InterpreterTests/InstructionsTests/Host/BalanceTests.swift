@@ -16,6 +16,7 @@ class InstructionBalanceSpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
                 expect(m.stack.length).to(equal(0))
                 expect(m.gas.remaining).to(equal(1))
+                expect((m.handler as! TestHandler).accessedAddresses).to(equal([TestHandler.address1]))
             }
 
             it("check stack") {
@@ -136,6 +137,7 @@ class InstructionBalanceSpec: QuickSpec {
                 for (era, firstCost, repeatCost, tracksAccess) in eras {
                     for fork in era {
                         let m = TestMachine.machine(opcodes: [.BALANCE, .POP, .BALANCE], gasLimit: 3000, memoryLimit: 0, hardFork: fork)
+                        let handler = m.handler as! TestHandler
                         m.stackPush(value: address)
                         m.stackPush(value: address)
 
@@ -143,13 +145,15 @@ class InstructionBalanceSpec: QuickSpec {
 
                         expect(m.gas.spent).to(equal(firstCost), description: "fork \(fork)")
                         expect(m.stack.data).to(equal([address, U256(from: 5)]), description: "fork \(fork)")
-                        expect(m.state.isCold(address: TestHandler.address1)).to(equal(!tracksAccess), description: "fork \(fork)")
+                        expect(handler.accessedAddresses).to(equal(tracksAccess ? [TestHandler.address1] : []), description: "fork \(fork)")
 
                         m.evalLoop()
 
                         expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: "fork \(fork)")
                         expect(m.gas.spent).to(equal(firstCost + 2 + repeatCost), description: "fork \(fork)")
                         expect(m.stack.data).to(equal([U256(from: 5)]), description: "fork \(fork)")
+                        expect(handler.isColdRequests).to(equal(tracksAccess ? [TestHandler.address1, TestHandler.address1] : []), description: "fork \(fork)")
+                        expect(handler.warmTargetRequests).to(equal(tracksAccess ? [TestHandler.address1] : []), description: "fork \(fork)")
                     }
                 }
             }

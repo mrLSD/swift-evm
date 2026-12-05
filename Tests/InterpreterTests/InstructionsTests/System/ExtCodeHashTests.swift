@@ -24,15 +24,16 @@ final class InstructionExtCodeHashSpec: QuickSpec {
 
             it("charges exact gas and uses the supplied hash on every active hard fork") {
                 for (fork, coldCost) in Self.prices {
+                    let tracksAccess = coldCost == 2600
                     for warm in [false, true] {
                         for expected in [H256.ZERO, .KECCAK_EMPTY, hash, .MAX] {
-                            let cost = warm && coldCost == 2600 ? 100 : coldCost
+                            let cost = warm && tracksAccess ? 100 : coldCost
                             let m = TestMachine.machine(opcodes: [.EXTCODEHASH], gasLimit: cost, memoryLimit: 0, hardFork: fork)
                             let handler = m.handler as! TestHandler
                             handler.codeHashes[address] = expected
                             handler.codes[address] = [0xfe]
                             if warm {
-                                m.state.warm(address: address)
+                                handler.accessedAddresses.insert(address)
                             }
                             expect(m.stack.push(value: U256(from: 99))).to(beSuccess())
                             expect(m.stack.push(value: word)).to(beSuccess())
@@ -47,7 +48,8 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                             expect(handler.codeRequests).to(beEmpty(), description: detail)
                             expect(m.memory.effectiveLength).to(equal(0), description: detail)
                             expect(m.gas.memoryGas.gasCost).to(equal(0), description: detail)
-                            expect(m.state.isCold(address: address)).to(equal(!warm && coldCost != 2600), description: detail)
+                            expect(handler.isColdRequests).to(equal(tracksAccess ? [address] : []), description: detail)
+                            expect(handler.warmTargetRequests).to(equal(tracksAccess && !warm ? [address] : []), description: detail)
                         }
                     }
                 }
@@ -68,7 +70,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                         expect(m.stack.data).to(equal(original))
                         expect(m.gas.remaining).to(equal(10000))
                         expect((m.handler as! TestHandler).codeHashRequests).to(beEmpty())
-                        expect(m.state.isCold(address: address)).to(beTrue())
+                        expect(m.handler.isCold(address: address)).to(beTrue())
                     }
                 }
             }
@@ -81,7 +83,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                 expect(m.stack.length).to(equal(0))
                 expect(m.gas.remaining).to(equal(0))
                 expect((m.handler as! TestHandler).codeHashRequests).to(beEmpty())
-                expect(m.state.isCold(address: .ZERO)).to(beTrue())
+                expect(m.handler.isCold(address: .ZERO)).to(beTrue())
             }
 
             it("preserves the stack without requesting a hash when gas is insufficient") {
@@ -91,7 +93,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                         for budget in [UInt64(0), cost - 1] {
                             let m = TestMachine.machine(opcodes: [.EXTCODEHASH], gasLimit: budget, memoryLimit: 0, hardFork: fork)
                             if warm {
-                                m.state.warm(address: address)
+                                m.handler.warmTarget(address: address)
                             }
                             expect(m.stack.push(value: word)).to(beSuccess())
 
@@ -102,7 +104,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                             expect(m.gas.remaining).to(equal(budget))
                             expect((m.handler as! TestHandler).codeHashRequests).to(beEmpty())
                             expect((m.handler as! TestHandler).codeRequests).to(beEmpty())
-                            expect(m.state.isCold(address: address)).to(equal(!warm && coldCost != 2600))
+                            expect(m.handler.isCold(address: address)).to(equal(!warm && coldCost != 2600))
                         }
                     }
                 }
@@ -135,7 +137,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                         let m = TestMachine.machine(opcode: .EXTCODEHASH, gasLimit: 100)
                         let handler = m.handler as! TestHandler
                         handler.codeHashes[target] = hash
-                        m.state.warm(address: target)
+                        m.handler.warmTarget(address: target)
                         let operand = U256(from: H256(from: target)) | (U256(from: 1) << bit)
                         expect(m.stack.push(value: operand)).to(beSuccess())
 
@@ -171,7 +173,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                         expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                         expect(m.stack.data).to(equal([U256(from: 99)]))
                         expect(m.gas.remaining).to(equal(0))
-                        expect(m.state.isCold(address: address)).to(beFalse())
+                        expect(m.handler.isCold(address: address)).to(beFalse())
                     }
                 }
             }
@@ -285,8 +287,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                 expect(backend.codeHashRequests).to(beEmpty())
                 expect(backend.basicRequests).to(equal([address]))
                 expect(backend.codeRequests).to(beEmpty())
-                expect(m.state.isCold(address: target)).to(beTrue())
-                expect(state.isCold(target)).to(beTrue())
+                expect(state.metadata.accessed?.addresses).to(equal([address]))
             }
 
             #if TRACING

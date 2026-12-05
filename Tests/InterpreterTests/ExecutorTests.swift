@@ -278,10 +278,7 @@ final class ExecutorSpec: QuickSpec {
                         expect(machine.pc).to(equal(0))
                         expect(machine.stack.data).to(beEmpty())
                         expect(machine.gas).to(equal(Gas(limit: 79000)))
-                        expect(machine.state.accessed.addresses).to(beEmpty())
-                        expect(machine.state.accessed.code).to(beEmpty())
-                        expect(machine.state.accessed.storage).to(beEmpty())
-                        expect(machine.state.accessed.authority).to(beEmpty())
+                        expect(machine.state.accessedStorage).to(beEmpty())
                         expect(state.metadata.gasometer).to(equal(Gas(limit: 79000)))
                         expect(state.metadata.depth).to(equal(0))
                         expect(state.metadata.isStatic).to(beFalse())
@@ -489,9 +486,9 @@ final class ExecutorSpec: QuickSpec {
 
                             let currentState = frame?.inner.machine.state
                             expect(currentState === previousState).to(beFalse())
-                            expect(currentState?.isCold(address: caller)).to(beTrue())
+                            expect(currentState?.isCold(address: caller, index: .MAX)).to(beTrue())
 
-                            currentState?.warm(address: caller)
+                            currentState?.warm(address: caller, index: .MAX)
                             previousState = currentState
                             frame = nil
 
@@ -570,6 +567,143 @@ final class ExecutorSpec: QuickSpec {
                             expect(state.basic(address: caller).balance).to(equal(U256(from: 10)))
                             expect(state.basic(address: address).balance).to(equal(U256(from: 3)))
                         }
+                    }
+                }
+
+                it("charges EXTCODEHASH 100 gas for the resolved delegate and 2600 for the same cold address in Prague") {
+                    let code = [Opcode.EXTCODEHASH.rawValue]
+                    let hash = try! H256.fromString(hex: "5f179612d7132c8ed24ba0e286d60d398c4aa1c234eb2274ca1bba47718e9d31").get()
+                    let cases: [(recipientCode: [UInt8], cost: UInt64)] = [(marker, 100), (code, 2600)]
+                    for item in cases {
+                        let backend = MockBackend()
+                        backend.codes = [address: item.recipientCode, delegate: code]
+                        let executor = makeExecutor(.Prague, backend: backend, remainingGas: 2600)
+                        guard case .Trap(let frame) = call(executor, to: address, value: 0, gas: 2600) else {
+                            fail("Expected an open frame for recipient code \(item.recipientCode)")
+                            continue
+                        }
+
+                        let machine = frame.inner.machine
+                        expect(machine.code).to(equal(code))
+                        expect(machine.context.targetAddress).to(equal(address))
+                        expect(machine.stack.push(value: U256(from: H256(from: delegate)))).to(beSuccess())
+                        machine.evalLoop()
+
+                        expect(machine.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                        expect(machine.gas.remaining).to(equal(2600 - item.cost))
+                        expect(machine.stack.data).to(equal([U256(from: hash)]))
+                        expect(backend.codeHashRequests).to(equal([delegate]))
+                        executor.state.exitRevert()
+                    }
+                }
+            }
+
+            context("access journal") {
+                let a = TestHandler.address1
+                let b = TestHandler.address2
+
+                func machine(_ executor: Executor, code: [UInt8], gas: UInt64) -> Machine {
+                    Machine(data: [], code: code, gasLimit: gas, memoryLimit: 0, context: TestMachine.defaultContext(),
+                            state: ExecutionState(), handler: executor, hardFork: executor.hardFork)
+                }
+
+                it("keeps every address cold before Berlin") {
+                    let forks = HardFork.allCases.prefix(while: { $0 != .Berlin })
+                    expect(forks.last).to(equal(.Istanbul))
+                    for fork in forks {
+                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        let executor = Executor(state: state)
+                        expect(executor.isCold(address: a)).to(beTrue(), description: "fork \(fork)")
+                        executor.warmTarget(address: a)
+                        expect(executor.isCold(address: a)).to(beTrue(), description: "fork \(fork)")
+                        expect(state.metadata.accessed).to(beNil(), description: "fork \(fork)")
+                    }
+                }
+
+                let exits: [(name: String, apply: @Sendable (MemoryState) -> Void, commits: Bool)] = [
+                    ("commit", { $0.exitCommit() }, true),
+                    ("revert", { $0.exitRevert() }, false),
+                    ("discard", { $0.exitDiscard() }, false),
+                ]
+                for exit in exits {
+                    it("inherits parent warmth and restores the expected addresses after child \(exit.name) from Berlin") {
+                        let forks = HardFork.allCases.drop(while: { $0 != .Berlin })
+                        expect(forks.first).to(equal(.Berlin))
+                        for fork in forks {
+                            let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                            let executor = Executor(state: state)
+                            let detail = "fork \(fork)"
+                            expect(executor.isCold(address: a)).to(beTrue(), description: detail)
+                            executor.warmTarget(address: a)
+                            expect(executor.isCold(address: a)).to(beFalse(), description: detail)
+                            expect(state.metadata.accessed?.addresses).to(equal(Set([a])), description: detail)
+
+                            state.enter(gasLimit: 0, isStatic: false)
+                            expect(executor.isCold(address: a)).to(beFalse(), description: detail)
+                            expect(executor.isCold(address: b)).to(beTrue(), description: detail)
+                            executor.warmTarget(address: b)
+                            expect(executor.isCold(address: b)).to(beFalse(), description: detail)
+                            expect(state.metadata.accessed?.addresses).to(equal(Set([b])), description: detail)
+                            expect(state.parent?.metadata.accessed?.addresses).to(equal(Set([a])), description: detail)
+
+                            exit.apply(state)
+                            expect(executor.isCold(address: b)).to(equal(!exit.commits), description: detail)
+                            expect(state.metadata.accessed?.addresses).to(equal(exit.commits ? Set([a, b]) : Set([a])), description: detail)
+                        }
+                    }
+                }
+
+                for fork in [HardFork.Berlin, .Osaka] {
+                    it("charges the cold and warm EXTCODESIZE prices and restores the cold price after revert on \(fork)") {
+                        let backend = MockBackend()
+                        backend.codes = [a: [0x00], b: [0x60, 0x01]]
+                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        let executor = Executor(state: state)
+                        let readA = [Opcode.PUSH20.rawValue] + a.BYTES + [Opcode.EXTCODESIZE.rawValue]
+                        let pair = machine(executor, code: readA + readA, gas: 2706)
+
+                        pair.evalLoop()
+                        expect(pair.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                        expect(pair.gas.remaining).to(equal(0))
+                        expect(pair.stack.data).to(equal([U256(from: 1), U256(from: 1)]))
+                        expect(state.metadata.accessed?.addresses).to(equal(Set([a])))
+
+                        func readColdB() {
+                            let m = machine(executor, code: [Opcode.EXTCODESIZE.rawValue], gas: 2600)
+                            expect(m.stack.push(value: U256(from: H256(from: b)))).to(beSuccess())
+                            m.evalLoop()
+                            expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                            expect(m.gas.remaining).to(equal(0))
+                            expect(m.stack.data).to(equal([U256(from: 2)]))
+                        }
+
+                        state.enter(gasLimit: 0, isStatic: false)
+                        readColdB()
+                        expect(state.metadata.accessed?.addresses).to(equal(Set([b])))
+                        state.exitRevert()
+                        expect(state.metadata.accessed?.addresses).to(equal(Set([a])))
+                        readColdB()
+                        expect(state.metadata.accessed?.addresses).to(equal(Set([a, b])))
+                    }
+
+                    it("charges EXTCODECOPY 100 gas for an inherited address without warming it in the child on \(fork)") {
+                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        let executor = Executor(state: state)
+                        executor.warmTarget(address: a)
+                        state.enter(gasLimit: 0, isStatic: false)
+                        let m = machine(executor, code: [Opcode.EXTCODECOPY.rawValue], gas: 100)
+                        for operand: U256 in [.ZERO, .ZERO, .ZERO, U256(from: H256(from: a))] {
+                            expect(m.stack.push(value: operand)).to(beSuccess())
+                        }
+
+                        m.evalLoop()
+
+                        expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                        expect(m.gas.remaining).to(equal(0))
+                        expect(m.stack.data).to(beEmpty())
+                        expect(state.metadata.accessed?.addresses).to(beEmpty())
+                        expect(state.parent?.metadata.accessed?.addresses).to(equal(Set([a])))
+                        state.exitRevert()
                     }
                 }
             }

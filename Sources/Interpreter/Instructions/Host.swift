@@ -14,8 +14,10 @@ enum HostInstructions {
         // Calculate gas depending on hard fork
         var gasCost: UInt64 = 0
         if m.hardFork.isBerlin() {
-            let isCold = m.state.isCold(address: address)
-            m.state.warm(address: address, isCold: isCold)
+            let isCold = m.handler.isCold(address: address)
+            if isCold {
+                m.handler.warmTarget(address: address)
+            }
             gasCost = GasCost.warmOrColdCost(isCold: isCold)
         } else if m.hardFork.isIstanbul() {
             // EIP-1884: Repricing for trie-size-dependent opcodes

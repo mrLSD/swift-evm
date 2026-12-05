@@ -168,11 +168,11 @@ final class InstructionTLoadSpec: QuickSpec {
                     let handler = m.handler as! TestHandler
                     handler.tstorages[address] = [key: word]
                     if warm {
-                        m.state.accessed.addresses.insert(address)
-                        m.state.accessed.storage.insert(.init(address: address, key: key))
+                        handler.warmTarget(address: address)
+                        m.state.warm(address: address, index: key)
                     }
-                    let addresses = m.state.accessed.addresses
-                    let storage = m.state.accessed.storage
+                    let addresses = handler.accessedAddresses
+                    let storage = m.state.accessedStorage
                     expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                     expect(m.memory.set(offset: 0, value: [0xab], size: 1)).to(beSuccess())
                     let memory = m.memory.get(offset: 0, size: 32)
@@ -187,8 +187,8 @@ final class InstructionTLoadSpec: QuickSpec {
                     expect(m.gas.remaining).to(equal(99))
                     expect(m.gas.refunded).to(equal(500))
                     expect(handler.tloadRequests.map(\.index)).to(equal([key, key]))
-                    expect(m.state.accessed.addresses).to(equal(addresses))
-                    expect(m.state.accessed.storage).to(equal(storage))
+                    expect(handler.accessedAddresses).to(equal(addresses))
+                    expect(m.state.accessedStorage).to(equal(storage))
                     expect(m.memory.get(offset: 0, size: 32)).to(equal(memory))
                     expect(m.gas.memoryGas).to(equal(memoryGas))
                 }

@@ -41,7 +41,7 @@ public final class Machine {
     var returnData: ReturnData
     /// EVM execution context
     var context: Context
-    /// EVM execution state
+    /// Storage slot access history used to price SLOAD and SSTORE from Berlin onward.
     var state: ExecutionState
 
     #if TRACING
@@ -52,7 +52,7 @@ public final class Machine {
     /// Current Machine status
     var machineStatus: MachineStatus = .NotStarted
 
-    /// Machine Interpreter handler. Used to extend evaluation functionality
+    /// Host interface for this frame. Account access pricing uses the address warmth reported by the handler.
     let handler: InterpreterHandler
 
     /// Machine return data
@@ -358,20 +358,25 @@ public final class Machine {
         return table
     }()
 
-    /// Creates a new EVM `Machine` configured for executing `code` with the provided input and environment.
+    /// Creates an EVM machine that executes `code` under the supplied hard fork using an existing memory instance.
     ///
-    /// This initializer builds the jump destination table from `code`, initializes gas tracking with
-    /// `gasLimit`, and sets the default hard fork to the latest supported revision. `returnData` starts
-    /// empty and the program counter is positioned at the beginning of the bytecode.
+    /// The machine builds its jump destination table from `code` and initializes the program counter
+    /// to zero. The stack and return data start empty, with the full `gasLimit` available. Memory
+    /// operations use the supplied instance, preserving its contents, limit, and allocator.
     ///
     /// - Parameters:
-    ///   - data: Call data (input) available to the program during execution.
+    ///   - data: Call data available to the program during execution.
     ///   - code: EVM bytecode to execute.
-    ///   - gasLimit: Maximum amount of gas available for this execution.
-    ///   - context: Execution context, such as caller/target addresses and call value.
-    ///   - state: Mutable execution state used by opcodes (e.g., for host interactions).
-    ///   - handler: Hook provider invoked before opcode execution to extend/intercept behavior.
-    init(data: [UInt8], code: [UInt8], gasLimit: UInt64, context: Context, state: ExecutionState, handler: InterpreterHandler, memory: Memory = .init()) {
+    ///   - gasLimit: Maximum amount of gas available to this frame.
+    ///   - memory: The memory instance to retain for this frame.
+    ///   - context: The caller, target address, and value of this call.
+    ///   - state: Tracks persistent storage slot accesses for SLOAD and SSTORE.
+    ///   - handler: Provides host data, tracks account address warmth, and runs the pre-execution hook.
+    ///   - hardFork: The revision that selects the opcode and gas rules for this frame.
+    init(
+        data: [UInt8], code: [UInt8], gasLimit: UInt64, memory: Memory,
+        context: Context, state: ExecutionState, handler: InterpreterHandler, hardFork: HardFork
+    ) {
         self.data = data
         self.code = code
         self.memory = memory
@@ -381,41 +386,35 @@ public final class Machine {
         self.handler = handler
         self.state = state
         self.gas = Gas(limit: gasLimit)
-        self.hardFork = HardFork.latest()
+        self.hardFork = hardFork
         #if TRACING
         self.trace = Trace()
         #endif
     }
 
-    /// Creates a new EVM `Machine` with explicit resource limits and a specified hard fork.
+    /// Creates an EVM machine with fresh memory bounded by `memoryLimit` for the supplied hard fork.
     ///
-    /// Use this initializer when you need to control memory growth via `memoryLimit` and/or run
-    /// execution under a particular `hardFork` revision. The jump destination table is derived
-    /// from `code`, gas accounting is initialized with `gasLimit`, and `returnData` starts empty.
+    /// Used when opening a call frame. The jump destination table is derived from `code`, the
+    /// program counter starts at zero, and return data starts empty. The frame's memory allocates
+    /// its buffer on first expansion, subject to the supplied limit and the gas available.
     ///
     /// - Parameters:
     ///   - data: Call data (input) available to the program during execution.
     ///   - code: EVM bytecode to execute.
     ///   - gasLimit: Maximum amount of gas available for this execution.
-    ///   - memoryLimit: Upper bound for memory growth used by `Memory` to enforce limits.
+    ///   - memoryLimit: Maximum number of bytes this frame's memory may grow to.
     ///   - context: Execution context, such as caller/target addresses and call value.
-    ///   - state: Mutable execution state used by opcodes (e.g., for host interactions).
-    ///   - handler: Hook provider invoked before opcode execution to extend/intercept behavior.
+    ///   - state: Tracks storage slot accesses for SLOAD and SSTORE.
+    ///   - handler: Provides host data, tracks account address warmth, and runs the pre-execution hook.
     ///   - hardFork: Hard fork ruleset that gates opcode semantics and feature availability.
-    init(data: [UInt8], code: [UInt8], gasLimit: UInt64, memoryLimit: Int, context: Context, state: ExecutionState, handler: InterpreterHandler, hardFork: HardFork) {
-        self.data = data
-        self.code = code
-        self.jumpTable = Self.analyzeJumpTable(code: code)
-        self.context = context
-        self.returnData = ReturnData(buffer: [], length: 0, offset: 0)
-        self.handler = handler
-        self.state = state
-        self.gas = Gas(limit: gasLimit)
-        self.memory = Memory(limit: memoryLimit)
-        self.hardFork = hardFork
-        #if TRACING
-        self.trace = Trace()
-        #endif
+    convenience init(
+        data: [UInt8], code: [UInt8], gasLimit: UInt64, memoryLimit: Int,
+        context: Context, state: ExecutionState, handler: InterpreterHandler, hardFork: HardFork
+    ) {
+        self.init(
+            data: data, code: code, gasLimit: gasLimit, memory: Memory(limit: memoryLimit),
+            context: context, state: state, handler: handler, hardFork: hardFork
+        )
     }
 
     /// # Analyze valid jumps
