@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-06
+
+Account-access opcodes now see addresses warmed during call preparation or in a parent frame. From Prague, the first `EXTCODEHASH` of a delegation target already warmed by the executor costs 100 gas. Custom interpreter handlers and clients that construct `ExecutionState` directly require source changes.
+
+### Breaking Changes
+- **Two new `InterpreterHandler` requirements.** Implement `isCold(address: H160) -> Bool` as a read-only lookup in the current frame and its ancestors. Implement `warmTarget(address: H160)` to record the address in the current frame. A child commit merges its additions into the parent. Revert and discard drop the child's additions and preserve prior parent entries. Before Berlin, a direct lookup reports cold and warming has no effect ([#139]).
+- **Removed the public `ExecutionState.init()`.** The type now tracks only persistent storage-slot accesses for `SLOAD` and `SSTORE`, keyed by both account and slot. The interpreter creates this state internally. External callers that constructed it for account tracking should keep the address journal in their handler. There is no public replacement constructor ([#139]).
+
+### Fixed
+- **Account-access gas across frames.** From Berlin, `BALANCE`, `EXTCODESIZE`, `EXTCODEHASH` and `EXTCODECOPY` query the handler before charging. A cold address is recorded before the 2600-gas access charge. An already warm address costs 100 gas, including when its entry is inherited. Copy and memory-expansion costs still apply to `EXTCODECOPY`. On earlier forks, active opcodes use their existing fixed prices. With `Executor` as the handler, a delegate warmed in the parent during EIP-7702 code selection is therefore warm on its first access in the prepared frame ([#139]).
+
+### Changed
+- **Explicit machine configuration.** Both internal `Machine` initialization paths now require a hard fork and either a memory instance or a memory limit. This removes the implicit Prague selection from `HardFork.latest()` and the internal no-argument `Memory` initializer. The executor's default memory limit is still `Int.max` ([#139]).
+
+### Tests
+- **Gas and rollback.** A Prague regression test runs the same `EXTCODEHASH` against the same address in two prepared frames. It checks the same hash and charges 100 gas after delegation warmed the address, versus 2600 when it is cold. Other tests cover inherited warmth across commit, revert and discard, and a zero-length `EXTCODECOPY` that pays only the inherited warm access charge ([#139]).
+- **Address and slot selection.** Tests cover the four account-access opcodes with the executing account, caller, coinbase and a precompile address under explicitly cold and warm journals. They also check that `EXTCODECOPY` reads the account's stored code when it differs from the running bytecode, and that storage-slot warmth distinguishes both the address and the key ([#139]).
+
 ## [0.8.2] - 2026-12-04
 
 The hard fork selected for a transaction now governs both its access journal and every call frame prepared by `Executor`. This patch release includes a source-breaking change for clients that construct frame metadata directly.
@@ -1012,7 +1030,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 
 
 <!-- Versions -->
-[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/mrLSD/swift-evm/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/mrLSD/swift-evm/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/mrLSD/swift-evm/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/mrLSD/swift-evm/compare/v0.7.4...v0.8.0
@@ -1076,6 +1095,7 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 [0.1.0]: https://github.com/mrLSD/swift-evm/releases/tag/v0.1.0
 
 <!-- PRs -->
+[#139]: https://github.com/mrLSD/swift-evm/pull/139
 [#137]: https://github.com/mrLSD/swift-evm/pull/137
 [#136]: https://github.com/mrLSD/swift-evm/pull/136
 [#134]: https://github.com/mrLSD/swift-evm/pull/134
