@@ -170,7 +170,7 @@ final class InstructionLogSpec: QuickSpec {
                         let opcode = Opcode(rawValue: 0xa0 + UInt8(n))!
                         for size: UInt64 in [0, 1] {
                             let handler = StaticHandler()
-                            let m = Machine(data: [], code: [opcode.rawValue], gasLimit: 3000, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler)
+                            let m = Machine(data: [], code: [opcode.rawValue], gasLimit: 3000, memoryLimit: .max, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
                             Self.pushArguments(m, offset: .ZERO, size: U256(from: size), n: n)
                             let original = m.stack.data
 
@@ -269,9 +269,9 @@ final class InstructionLogSpec: QuickSpec {
             #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("reports a fatal error without emitting on allocation or reallocation failure") {
                 for initialized in [false, true] {
-                    let memory = FailingAllocationMemory()
+                    let memory = FailingAllocationMemory(limit: .max)
                     let handler = TestHandler()
-                    let m = Machine(data: [], code: [Opcode.LOG0.rawValue], gasLimit: 1000, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, memory: memory)
+                    let m = Machine(data: [], code: [Opcode.LOG0.rawValue], gasLimit: 1000, memory: memory, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
                     if initialized {
                         expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                         expect(memory.set(offset: 0, value: [0xab], size: 1)).to(beSuccess())

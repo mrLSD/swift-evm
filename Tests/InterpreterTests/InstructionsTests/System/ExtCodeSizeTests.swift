@@ -19,13 +19,14 @@ final class InstructionExtCodeSizeSpec: QuickSpec {
 
             it("returns the byte length at the exact gas budget on every hard fork") {
                 for (fork, coldCost) in Self.prices {
+                    let tracksAccess = coldCost == 2600
                     for warm in [false, true] {
                         for size in [0, 1, 31, 32, 33, 255, 256, 24576] {
-                            let cost = warm && coldCost == 2600 ? 100 : coldCost
+                            let cost = warm && tracksAccess ? 100 : coldCost
                             let m = TestMachine.machine(opcodes: [.EXTCODESIZE], gasLimit: cost, memoryLimit: 0, hardFork: fork)
                             let handler = m.handler as! TestHandler
                             handler.codes[address] = [UInt8](repeating: 0xfe, count: size)
-                            if warm { m.state.warm(address: address) }
+                            if warm { handler.accessedAddresses.insert(address) }
                             expect(m.stack.push(value: U256(from: 99))).to(beSuccess())
                             expect(m.stack.push(value: word)).to(beSuccess())
                             let detail = "fork \(fork), warm \(warm), size \(size)"
@@ -38,7 +39,41 @@ final class InstructionExtCodeSizeSpec: QuickSpec {
                             expect(m.memory.effectiveLength).to(equal(0), description: detail)
                             expect(m.gas.memoryGas.gasCost).to(equal(0), description: detail)
                             expect(handler.codeRequests).to(equal([address]), description: detail)
-                            expect(m.state.isCold(address: address)).to(equal(!warm && coldCost != 2600), description: detail)
+                            expect(handler.isColdRequests).to(equal(tracksAccess ? [address] : []), description: detail)
+                            expect(handler.warmTargetRequests).to(equal(tracksAccess && !warm ? [address] : []), description: detail)
+                        }
+                    }
+                }
+            }
+
+            it("prices the executing account, its caller, the coinbase and a precompile by the journal alone") {
+                let caller = TestHandler.address3
+                let precompile = H160(from: [UInt8](repeating: 0, count: 19) + [1])
+                let context = Machine.Context(targetAddress: address, callerAddress: caller, callValue: .ZERO)
+                // TestHandler reports address1 as the origin and address2 as the coinbase.
+                let roles: [(name: String, address: H160)] = [
+                    ("executing account", address), ("caller", caller), ("coinbase", TestHandler.address2), ("precompile", precompile)
+                ]
+                for fork in HardFork.allCases.drop(while: { $0 != .Berlin }) {
+                    for role in roles {
+                        for warm in [false, true] {
+                            let m = TestMachine.machine(opcode: .EXTCODESIZE, gasLimit: warm ? 100 : 2600, context: context, hardFork: fork)
+                            let handler = m.handler as! TestHandler
+                            handler.codes[role.address] = [0x60, 0x01, 0x00]
+                            if warm {
+                                handler.accessedAddresses.insert(role.address)
+                            }
+                            let detail = "fork \(fork), \(role.name), warm \(warm)"
+                            expect(m.stack.push(value: U256(from: H256(from: role.address)))).to(beSuccess())
+
+                            m.evalLoop()
+
+                            expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                            expect(m.stack.data).to(equal([U256(from: 3)]), description: detail)
+                            expect(m.gas.remaining).to(equal(0), description: detail)
+                            expect(handler.isColdRequests).to(equal([role.address]), description: detail)
+                            expect(handler.warmTargetRequests).to(equal(warm ? [] : [role.address]), description: detail)
+                            expect(handler.codeRequests).to(equal([role.address]), description: detail)
                         }
                     }
                 }
@@ -52,7 +87,7 @@ final class InstructionExtCodeSizeSpec: QuickSpec {
                 expect(m.stack.length).to(equal(0))
                 expect(m.gas.remaining).to(equal(0))
                 expect((m.handler as! TestHandler).codeRequests).to(beEmpty())
-                expect(m.state.isCold(address: .ZERO)).to(beTrue())
+                expect(m.handler.isCold(address: .ZERO)).to(beTrue())
             }
 
             it("preserves operands and does not read code when gas is insufficient") {
@@ -61,7 +96,7 @@ final class InstructionExtCodeSizeSpec: QuickSpec {
                         let cost = warm && coldCost == 2600 ? 100 : coldCost
                         for budget in [UInt64(0), cost - 1] {
                             let m = TestMachine.machine(opcodes: [.EXTCODESIZE], gasLimit: budget, memoryLimit: 0, hardFork: fork)
-                            if warm { m.state.warm(address: address) }
+                            if warm { m.handler.warmTarget(address: address) }
                             expect(m.stack.push(value: U256(from: 99))).to(beSuccess())
                             expect(m.stack.push(value: word)).to(beSuccess())
                             let original = m.stack.data
@@ -73,7 +108,7 @@ final class InstructionExtCodeSizeSpec: QuickSpec {
                             expect(m.stack.data).to(equal(original), description: detail)
                             expect(m.gas.remaining).to(equal(budget), description: detail)
                             expect((m.handler as! TestHandler).codeRequests).to(beEmpty(), description: detail)
-                            expect(m.state.isCold(address: address)).to(equal(!warm && coldCost != 2600), description: detail)
+                            expect(m.handler.isCold(address: address)).to(equal(!warm && coldCost != 2600), description: detail)
                         }
                     }
                 }
@@ -110,7 +145,7 @@ final class InstructionExtCodeSizeSpec: QuickSpec {
                         expect(m.stack.data).to(equal([U256.ZERO]))
                         expect(m.gas.remaining).to(equal(0))
                         expect(handler.codeRequests).to(equal([target]))
-                        expect(m.state.isCold(address: target)).to(beFalse())
+                        expect(m.handler.isCold(address: target)).to(beFalse())
                     }
                 }
             }
@@ -120,7 +155,7 @@ final class InstructionExtCodeSizeSpec: QuickSpec {
                     let m = TestMachine.machine(opcode: .EXTCODESIZE, gasLimit: 100)
                     let handler = m.handler as! TestHandler
                     handler.codes[address] = [0xaa, 0xbb]
-                    m.state.warm(address: address)
+                    m.handler.warmTarget(address: address)
                     expect(m.stack.push(value: word | (U256(from: 1) << bit))).to(beSuccess())
 
                     m.evalLoop()
@@ -168,7 +203,7 @@ final class InstructionExtCodeSizeSpec: QuickSpec {
                         expect(m.stack.data).to(equal([U256(from: 99)]))
                         expect(m.gas.remaining).to(equal(0))
                         expect((m.handler as! TestHandler).codeRequests).to(equal([address]))
-                        expect(m.state.isCold(address: address)).to(beFalse())
+                        expect(m.handler.isCold(address: address)).to(beFalse())
                     }
                 }
             }
@@ -219,8 +254,8 @@ final class InstructionExtCodeSizeSpec: QuickSpec {
                     expect(m.stack.data).to(equal([U256(from: 23)]))
                     expect(m.gas.remaining).to(equal(0))
                     expect(handler.codeRequests).to(equal([address]))
-                    expect(m.state.isCold(address: address)).to(beFalse())
-                    expect(m.state.isCold(address: TestHandler.address2)).to(beTrue())
+                    expect(m.handler.isCold(address: address)).to(beFalse())
+                    expect(m.handler.isCold(address: TestHandler.address2)).to(beTrue())
                     expect(handler.logs).to(beEmpty())
                 }
             }

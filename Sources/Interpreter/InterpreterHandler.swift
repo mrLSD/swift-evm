@@ -1,12 +1,30 @@
 import PrimitiveTypes
 
-/// Interpreter handler used to pass Handler functions to Interpreter to
-/// extend functionality for specific needs
+/// Supplies the execution environment and state that opcodes access through the host.
+/// The machine charges gas. The handler supplies account and block data and records changes in the current frame.
 public protocol InterpreterHandler {
     /// Run function before `Opcode` execution during evaluation stage in `Machine`
     func beforeOpcodeExecution(machine: Machine, opcode: Opcode?) -> Machine
         .ExitError?
 
+    /// Checks whether an account is cold for EIP-2929 gas accounting.
+    ///
+    /// From Berlin onward, BALANCE and the external-code opcodes use the address's status before
+    /// the access to select its price. This query leaves the journal unchanged.
+    ///
+    /// - Parameter address: The account addressed by the opcode.
+    /// - Returns: `true` if the address is absent from the current frame's journal and every ancestor's.
+    ///   Before Berlin every address is cold and opcodes use their fork's fixed access price.
+    func isCold(address: H160) -> Bool
+    /// Marks an account as warm in the current frame's EIP-2929 access journal.
+    ///
+    /// Opcodes record a cold address before charging for the access. Subsequent accesses in this
+    /// frame and its children use the warm price. On commit the parent inherits the entry.
+    /// A revert or discard drops the frame's additions and preserves addresses warmed by its parent.
+    /// Before Berlin there is no journal to update.
+    ///
+    /// - Parameter address: The account to mark as accessed.
+    func warmTarget(address: H160)
     /// Get environmental account balance for given address.
     func balance(address: H160) -> U256
     /// Get the account's own code, including an EIP-7702 delegation indicator; empty for absent accounts.

@@ -37,21 +37,17 @@ final class InterpreterHardForkSpec: QuickSpec {
                         )
                     }
                 }
-
-                it("latest hard fork should be correct") {
-                    expect(HardFork.latest()).to(equal(HardFork.Prague))
-                }
             }
 
             context("HardFork in Machine") {
-                it("validate Machine hard fork") {
-                    let m = Machine(data: [], code: [], gasLimit: 100, memoryLimit: 1024, context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: HardFork.London)
-                    expect(m.hardFork).to(equal(HardFork.London))
-                }
-
-                it("validate Machine hard fork has latest hard fork") {
-                    let m = Machine(data: [], code: [], gasLimit: 100, context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler())
-                    expect(m.hardFork).to(equal(HardFork.latest()))
+                it("uses the fork supplied by the caller") {
+                    for fork in HardFork.allCases {
+                        let machine = Machine(
+                            data: [], code: [], gasLimit: 100, memoryLimit: 1024,
+                            context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: fork
+                        )
+                        expect(machine.hardFork).to(equal(fork))
+                    }
                 }
             }
         }

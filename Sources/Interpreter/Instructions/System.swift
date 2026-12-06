@@ -137,8 +137,10 @@ enum SystemInstructions {
 
         var isCold = false
         if m.hardFork.isBerlin() {
-            isCold = m.state.isCold(address: address)
-            m.state.warm(address: address, isCold: isCold)
+            isCold = m.handler.isCold(address: address)
+            if isCold {
+                m.handler.warmTarget(address: address)
+            }
         }
         if !m.gasRecordCost(cost: GasCost.extCodeAccessCost(hardFork: m.hardFork, isCold: isCold)) {
             return
@@ -164,8 +166,10 @@ enum SystemInstructions {
 
         var isCold = false
         if m.hardFork.isBerlin() {
-            isCold = m.state.isCold(address: address)
-            m.state.warm(address: address, isCold: isCold)
+            isCold = m.handler.isCold(address: address)
+            if isCold {
+                m.handler.warmTarget(address: address)
+            }
         }
         if !m.gasRecordCost(cost: GasCost.extCodeHashCost(hardFork: m.hardFork, isCold: isCold)) {
             return
@@ -252,8 +256,10 @@ enum SystemInstructions {
         let address = H256(from: rawAddress).toH160()
         var isCold = false
         if m.hardFork.isBerlin() {
-            isCold = m.state.isCold(address: address)
-            m.state.warm(address: address, isCold: isCold)
+            isCold = m.handler.isCold(address: address)
+            if isCold {
+                m.handler.warmTarget(address: address)
+            }
         }
         let cost = GasCost.extCodeCopyCost(hardFork: m.hardFork, isCold: isCold, size: size)
         if !m.gasRecordCost(cost: cost) {

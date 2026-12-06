@@ -68,14 +68,16 @@ public final class Executor {
         }
     }
 
-    /// Prepares a top-level message call to a non-precompile address using the transaction's remaining gas.
+    /// Prepares a top-level bytecode call with up to `targetGas`, capped at the parent's remaining gas.
+    /// This path supports calls whose recipient and any delegation target are outside the precompile set.
     /// On success the caller owns the unstarted runtime and must close the open substate.
     /// A depth or transfer failure reverts the child, restores its reserved gas and returns an empty output.
     func callInner(
         codeAddress: H160, transfer: Transfer, input: consuming [UInt8], targetGas: UInt64, context: Machine.Context
     ) -> Capture<(reason: Machine.ExitReason, output: [UInt8]), TaggedRuntime> {
         let gasLimit = state.metadata.calcGasLimitAndRecord(targetGas: targetGas)
-        // Resolve delegation in the parent so its access survives a failed call.
+        // Resolve delegation in the parent so the child sees a warm target on its first access.
+        // Reverting the child preserves that parent entry.
         let code = authorityCode(codeAddress: codeAddress)
 
         state.enter(gasLimit: gasLimit, isStatic: false)
@@ -101,6 +103,14 @@ extension Executor: InterpreterHandler {
     public func beforeOpcodeExecution(machine: Machine, opcode: Opcode?) -> Machine.ExitError? {
         // Opcode handlers charge Machine.gas; charging here would count it twice.
         return nil
+    }
+
+    public func isCold(address: H160) -> Bool {
+        return state.isCold(address)
+    }
+
+    public func warmTarget(address: H160) {
+        state.metadata.accessAddress(address)
     }
 
     public func balance(address: H160) -> U256 {

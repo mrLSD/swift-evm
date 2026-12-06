@@ -27,7 +27,7 @@ final class InterpreterMachineTestsSpec: QuickSpec {
             context("completed execution") {
                 it("preserves fatal exits without invoking the handler") {
                     let handler = CountingHandler()
-                    let m = Machine(data: [], code: [Opcode.PC.rawValue], gasLimit: 100, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler)
+                    let m = Machine(data: [], code: [Opcode.PC.rawValue], gasLimit: 100, memoryLimit: .max, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
                     m.machineStatus = .Exit(.Fatal(.ReadMemory))
                     m.step()
                     m.evalLoop()
@@ -351,7 +351,7 @@ final class InterpreterMachineTestsSpec: QuickSpec {
 
                 it("starts before invoking the handler and preserves its error") {
                     let handler = CustomHandler()
-                    let m = Machine(data: [], code: [Opcode.PC.rawValue], gasLimit: 10, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler)
+                    let m = Machine(data: [], code: [Opcode.PC.rawValue], gasLimit: 10, memoryLimit: .max, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
 
                     m.step()
 
@@ -463,14 +463,14 @@ final class InterpreterMachineTestsSpec: QuickSpec {
             it("stops memory reads and writes with a fatal error on allocation failure") {
                 for opcode in [Opcode.MLOAD, .MSTORE] {
                     for initialized in [false, true] {
-                        let memory = FailingAllocationMemory()
+                        let memory = FailingAllocationMemory(limit: .max)
                         if initialized {
                             expect(memory.set(offset: 0, value: [0xAB], size: 1)).to(beSuccess())
                         }
                         memory.failAllocations = true
                         let m = Machine(
-                            data: [], code: [opcode.rawValue], gasLimit: 100,
-                            context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), memory: memory
+                            data: [], code: [opcode.rawValue], gasLimit: 100, memory: memory,
+                            context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague
                         )
                         if opcode == .MSTORE { m.stackPush(value: U256(from: 0xCD)) }
                         m.stackPush(value: U256(from: 32))
@@ -510,8 +510,8 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                     let memory = FailingAllocationMemory(limit: testCase.limit)
                     memory.failAllocations = true
                     let m = Machine(
-                        data: [], code: [], gasLimit: testCase.gas,
-                        context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), memory: memory
+                        data: [], code: [], gasLimit: testCase.gas, memory: memory,
+                        context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague
                     )
                     expect(m.resizeMemoryAndRecordGas(offset: testCase.offset, size: testCase.size)).to(beFalse())
                     expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
@@ -521,10 +521,10 @@ final class InterpreterMachineTestsSpec: QuickSpec {
             }
 
             it("does not allocate for empty or already paid memory ranges") {
-                let memory = FailingAllocationMemory()
+                let memory = FailingAllocationMemory(limit: .max)
                 let m = Machine(
-                    data: [], code: [], gasLimit: 100,
-                    context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), memory: memory
+                    data: [], code: [], gasLimit: 100, memory: memory,
+                    context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague
                 )
                 expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                 memory.failAllocations = true
@@ -558,7 +558,7 @@ final class InterpreterMachineTestsSpec: QuickSpec {
             }
 
             it("Machine beforeOpcodeExecution flow") {
-                let m = Machine(data: [], code: [Opcode.PC.rawValue], gasLimit: 100, context: TestMachine.defaultContext(), state: ExecutionState(), handler: CustomHandler())
+                let m = Machine(data: [], code: [Opcode.PC.rawValue], gasLimit: 100, memoryLimit: .max, context: TestMachine.defaultContext(), state: ExecutionState(), handler: CustomHandler(), hardFork: .Prague)
                 m.evalLoop()
                 expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfFund))))
             }

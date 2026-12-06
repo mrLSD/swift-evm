@@ -66,8 +66,8 @@ final class InstructionSLoadSpec: QuickSpec {
                                     expect(handler.storageRequests.map(\.address)).to(equal([address]), description: detail)
                                     expect(handler.storageRequests.map(\.index)).to(equal([hashKey]), description: detail)
                                     expect(handler.storages[address]?[hashKey]).to(equal(H256(from: value)), description: detail)
-                                    expect(m.state.accessed.storage.count).to(equal(prewarmed || cold == 2100 ? 1 : 0), description: detail)
-                                    expect(m.state.accessed.addresses).to(beEmpty())
+                                    expect(m.state.accessedStorage.count).to(equal(prewarmed || cold == 2100 ? 1 : 0), description: detail)
+                                    expect(handler.accessedAddresses).to(beEmpty())
                                 }
                             }
                         }
@@ -124,8 +124,8 @@ final class InstructionSLoadSpec: QuickSpec {
                         expect(m.machineStatus).to(equal(.Exit(.Error(.StackUnderflow))))
                         expect(m.stack.data).to(beEmpty())
                         expect(m.gas.remaining).to(equal(budget))
-                        expect(m.state.accessed.storage).to(beEmpty())
-                        expect(m.state.accessed.addresses).to(beEmpty())
+                        expect(m.state.accessedStorage).to(beEmpty())
+                        expect((m.handler as! TestHandler).accessedAddresses).to(beEmpty())
                         expect((m.handler as! TestHandler).storageRequests).to(beEmpty())
                     }
                 }
@@ -149,8 +149,8 @@ final class InstructionSLoadSpec: QuickSpec {
                                 expect(m.stack.data).to(equal([word]))
                                 expect(m.gas.remaining).to(equal(budget))
                                 expect(m.gas.refunded).to(equal(10000))
-                                expect(m.state.accessed.storage.count).to(equal(prewarmed || cold == 2100 ? 1 : 0))
-                                expect(m.state.accessed.addresses).to(beEmpty())
+                                expect(m.state.accessedStorage.count).to(equal(prewarmed || cold == 2100 ? 1 : 0))
+                                expect((m.handler as! TestHandler).accessedAddresses).to(beEmpty())
                                 expect((m.handler as! TestHandler).storageRequests).to(beEmpty())
                                 expect(m.pc).to(equal(0))
                                 m.evalLoop()
@@ -181,7 +181,7 @@ final class InstructionSLoadSpec: QuickSpec {
                     expect(m.stack.data).to(equal([.MAX]))
                     expect(m.gas.remaining).to(equal(0))
                     expect(handler.storageRequests.map(\.index)).to(equal([key, key]))
-                    expect(m.state.accessed.storage.count).to(equal(1))
+                    expect(m.state.accessedStorage.count).to(equal(1))
                 }
             }
 
@@ -189,7 +189,7 @@ final class InstructionSLoadSpec: QuickSpec {
                 for fork in HardFork.allCases.drop(while: { $0 != .Berlin }) {
                     for otherIndex in [H256.ZERO, H256(from: U256(from: 1) << 255)] {
                         let m = TestMachine.machine(opcode: .SLOAD, gasLimit: 2100, context: Self.context, hardFork: fork)
-                        m.state.warm(address: address)
+                        m.handler.warmTarget(address: address)
                         m.state.warm(address: address, index: otherIndex)
                         m.state.warm(address: TestHandler.address2, index: key)
                         expect(m.stack.push(value: word)).to(beSuccess())
@@ -199,8 +199,8 @@ final class InstructionSLoadSpec: QuickSpec {
                         expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                         expect(m.stack.data).to(equal([.ZERO]))
                         expect(m.gas.remaining).to(equal(0))
-                        expect(m.state.accessed.storage.count).to(equal(3))
-                        expect(m.state.accessed.addresses).to(equal([address]))
+                        expect(m.state.accessedStorage.count).to(equal(3))
+                        expect((m.handler as! TestHandler).accessedAddresses).to(equal([address]))
                         expect((m.handler as! TestHandler).storageRequests.count).to(equal(1))
                     }
                 }
@@ -218,8 +218,8 @@ final class InstructionSLoadSpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                 expect(m.stack.data).to(equal([.ZERO]))
                 expect(m.gas.remaining).to(equal(0))
-                expect(m.state.accessed.storage).to(beEmpty())
-                expect(parent.accessed.storage.count).to(equal(1))
+                expect(m.state.accessedStorage).to(beEmpty())
+                expect(parent.accessedStorage.count).to(equal(1))
                 expect((m.handler as! TestHandler).storageRequests.count).to(equal(1))
             }
 

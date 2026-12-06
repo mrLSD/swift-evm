@@ -34,7 +34,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                             let handler = m.handler as! TestHandler
                             handler.codes[address] = Array(0 ... 63)
                             if warm {
-                                m.state.warm(address: address)
+                                handler.accessedAddresses.insert(address)
                             }
                             expect(m.stack.push(value: U256(from: 99))).to(beSuccess())
                             Self.pushExtCodeArguments(m, size: U256(from: UInt64(size)))
@@ -49,9 +49,63 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                             expect(m.gas.memoryGas.gasCost).to(equal(UInt64(3 * words)), description: detail)
                             expect(m.memory.get(offset: 0, size: size)).to(equal(Array(handler.codes[address]!.prefix(size))), description: detail)
                             expect(handler.codeRequests).to(equal(size == 0 ? [] : [address]), description: detail)
-                            expect(m.state.isCold(address: address)).to(equal(!warm && !tracksAccess), description: detail)
+                            expect(handler.isColdRequests).to(equal(tracksAccess ? [address] : []), description: detail)
+                            expect(handler.warmTargetRequests).to(equal(tracksAccess && !warm ? [address] : []), description: detail)
                         }
                     }
+                }
+            }
+
+            it("prices a zero-length copy from the executing account, its caller, the coinbase and a precompile by the journal alone") {
+                let caller = TestHandler.address3
+                let precompile = H160(from: [UInt8](repeating: 0, count: 19) + [1])
+                let context = Machine.Context(targetAddress: address, callerAddress: caller, callValue: .ZERO)
+                // TestHandler reports address1 as the origin and address2 as the coinbase.
+                let roles: [(name: String, address: H160)] = [
+                    ("executing account", address), ("caller", caller), ("coinbase", TestHandler.address2), ("precompile", precompile)
+                ]
+                for fork in HardFork.allCases.drop(while: { $0 != .Berlin }) {
+                    for role in roles {
+                        for warm in [false, true] {
+                            let m = TestMachine.machine(opcode: .EXTCODECOPY, gasLimit: warm ? 100 : 2600, context: context, hardFork: fork)
+                            let handler = m.handler as! TestHandler
+                            if warm {
+                                handler.accessedAddresses.insert(role.address)
+                            }
+                            let detail = "fork \(fork), \(role.name), warm \(warm)"
+                            Self.pushExtCodeArguments(m, size: .ZERO, address: U256(from: H256(from: role.address)))
+
+                            m.evalLoop()
+
+                            expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                            expect(m.stack.data).to(beEmpty(), description: detail)
+                            expect(m.gas.remaining).to(equal(0), description: detail)
+                            expect(handler.isColdRequests).to(equal([role.address]), description: detail)
+                            expect(handler.warmTargetRequests).to(equal(warm ? [] : [role.address]), description: detail)
+                            expect(handler.codeRequests).to(beEmpty(), description: detail)
+                            expect(m.memory.effectiveLength).to(equal(0), description: detail)
+                        }
+                    }
+                }
+            }
+
+            it("copies the stored code of the executing account rather than the running code on every hard fork") {
+                let context = Machine.Context(targetAddress: address, callerAddress: TestHandler.address3, callValue: .ZERO)
+                let stored: [UInt8] = [0x11, 0x22, 0x33]
+                for (fork, coldCost, _) in Self.prices {
+                    // One copied word and one word of new memory cost 3 each.
+                    let m = TestMachine.machine(opcode: .EXTCODECOPY, gasLimit: coldCost + 6, context: context, hardFork: fork)
+                    let handler = m.handler as! TestHandler
+                    handler.codes[address] = stored
+                    Self.pushExtCodeArguments(m, size: U256(from: 3), address: word)
+
+                    m.evalLoop()
+
+                    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: "fork \(fork)")
+                    expect(m.code).to(equal([Opcode.EXTCODECOPY.rawValue]), description: "fork \(fork)")
+                    expect(m.gas.remaining).to(equal(0), description: "fork \(fork)")
+                    expect(m.memory.get(offset: 0, size: 3)).to(equal(stored), description: "fork \(fork)")
+                    expect(handler.codeRequests).to(equal([address]), description: "fork \(fork)")
                 }
             }
 
@@ -67,7 +121,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                     expect(m.machineStatus).to(equal(.Exit(.Error(.StackUnderflow))))
                     expect(m.stack.length).to(equal(count))
                     expect(m.gas.remaining).to(equal(3000))
-                    expect(m.state.accessed.addresses).to(beEmpty())
+                    expect((m.handler as! TestHandler).accessedAddresses).to(beEmpty())
                     expect((m.handler as! TestHandler).codeRequests).to(beEmpty())
                 }
             }
@@ -82,7 +136,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                 expect(m.stack.length).to(equal(0))
                 expect(m.gas.remaining).to(equal(0))
                 expect(m.memory.effectiveLength).to(equal(0))
-                expect(m.state.isCold(address: address)).to(beFalse())
+                expect(m.handler.isCold(address: address)).to(beFalse())
                 expect((m.handler as! TestHandler).codeRequests).to(beEmpty())
             }
 
@@ -98,7 +152,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                 expect(m.memory.get(offset: 0, size: 1)).to(equal([0xab]))
                 expect(handler.codeRequests).to(equal([address]))
-                expect(m.state.accessed.addresses).to(equal(Set([address])))
+                expect(handler.accessedAddresses).to(equal(Set([address])))
                 expect(m.gas.remaining).to(equal(0))
             }
 
@@ -194,13 +248,13 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                     expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                     expect(m.stack.length).to(equal(0))
                     expect(m.gas.remaining).to(equal(0))
-                    expect(m.state.accessed.addresses).to(equal(Set([address])))
+                    expect((m.handler as! TestHandler).accessedAddresses).to(equal(Set([address])))
                 }
             }
 
             it("charges cold then warm for repeated copies and preserves other addresses") {
                 let m = TestMachine.machine(opcodes: [.EXTCODECOPY, .EXTCODECOPY], gasLimit: 2700)
-                m.state.warm(address: TestHandler.address2)
+                m.handler.warmTarget(address: TestHandler.address2)
                 Self.pushExtCodeArguments(m, size: .ZERO)
                 Self.pushExtCodeArguments(m, size: .ZERO)
 
@@ -209,22 +263,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                 expect(m.gas.remaining).to(equal(0))
                 expect(m.stack.length).to(equal(0))
-                expect(m.state.accessed.addresses).to(equal(Set([address, TestHandler.address2])))
-            }
-
-            it("uses a parent's warm address without inserting it in the child") {
-                let m = TestMachine.machine(opcode: .EXTCODECOPY, gasLimit: 100)
-                let parent = ExecutionState()
-                parent.warm(address: address)
-                m.state.parent = parent
-                Self.pushExtCodeArguments(m, size: .ZERO)
-
-                m.evalLoop()
-
-                expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-                expect(m.gas.remaining).to(equal(0))
-                expect(m.state.accessed.addresses).to(beEmpty())
-                expect(parent.accessed.addresses).to(equal(Set([address])))
+                expect((m.handler as! TestHandler).accessedAddresses).to(equal(Set([address, TestHandler.address2])))
             }
 
             it("fails without consuming operands or reading code when gas is insufficient") {
@@ -262,7 +301,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                         expect(m.gas.remaining).to(equal(remaining), description: detail)
                         expect(m.memory.effectiveLength).to(equal(0), description: detail)
                         expect((m.handler as! TestHandler).codeRequests).to(beEmpty(), description: detail)
-                        expect(m.state.isCold(address: address)).to(equal(!tracksAccess), description: detail)
+                        expect(m.handler.isCold(address: address)).to(equal(!tracksAccess), description: detail)
                     }
                 }
             }
@@ -342,7 +381,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                 let indicator: [UInt8] = [0xef, 0x01, 0x00] + TestHandler.address2.BYTES
                 handler.codes[address] = indicator
                 handler.codes[TestHandler.address2] = [0xaa, 0xbb]
-                let m = Machine(data: [], code: [Opcode.EXTCODECOPY.rawValue], gasLimit: 2606, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler)
+                let m = Machine(data: [], code: [Opcode.EXTCODECOPY.rawValue], gasLimit: 2606, memoryLimit: .max, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
                 expect(handler.isStatic()).to(beTrue())
                 Self.pushExtCodeArguments(m, size: U256(from: 25))
 
@@ -351,16 +390,16 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                 expect(m.memory.get(offset: 0, size: 25)).to(equal(indicator + [0, 0]))
                 expect(handler.codeRequests).to(equal([address]))
-                expect(m.state.isCold(address: TestHandler.address2)).to(beTrue())
+                expect(m.handler.isCold(address: TestHandler.address2)).to(beTrue())
                 expect(m.gas.remaining).to(equal(0))
             }
 
             #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("reports allocation failure before consuming the stack or fetching code") {
                 for initialized in [false, true] {
-                    let memory = FailingAllocationMemory()
+                    let memory = FailingAllocationMemory(limit: .max)
                     let handler = TestHandler()
-                    let m = Machine(data: [], code: [Opcode.EXTCODECOPY.rawValue], gasLimit: 3000, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, memory: memory)
+                    let m = Machine(data: [], code: [Opcode.EXTCODECOPY.rawValue], gasLimit: 3000, memory: memory, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
                     if initialized {
                         expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                     }
