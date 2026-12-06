@@ -315,7 +315,7 @@ final class InstructionReturnDataCopySpec: QuickSpec {
             #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("reports allocation failure without consuming operands or changing return data") {
                 for initialized in [false, true] {
-                    let memory = FailingAllocationMemory()
+                    let memory = FailingAllocationMemory(limit: .max)
                     let m = Machine(data: [], code: [Opcode.RETURNDATACOPY.rawValue], gasLimit: 12, memory: memory,
                                     context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague)
                     if initialized { expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue()) }

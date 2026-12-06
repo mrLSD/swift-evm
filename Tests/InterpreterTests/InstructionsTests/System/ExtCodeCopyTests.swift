@@ -56,6 +56,59 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                 }
             }
 
+            it("prices a zero-length copy from the executing account, its caller, the coinbase and a precompile by the journal alone") {
+                let caller = TestHandler.address3
+                let precompile = H160(from: [UInt8](repeating: 0, count: 19) + [1])
+                let context = Machine.Context(targetAddress: address, callerAddress: caller, callValue: .ZERO)
+                // TestHandler reports address1 as the origin and address2 as the coinbase.
+                let roles: [(name: String, address: H160)] = [
+                    ("executing account", address), ("caller", caller), ("coinbase", TestHandler.address2), ("precompile", precompile)
+                ]
+                for fork in HardFork.allCases.drop(while: { $0 != .Berlin }) {
+                    for role in roles {
+                        for warm in [false, true] {
+                            let m = TestMachine.machine(opcode: .EXTCODECOPY, gasLimit: warm ? 100 : 2600, context: context, hardFork: fork)
+                            let handler = m.handler as! TestHandler
+                            if warm {
+                                handler.accessedAddresses.insert(role.address)
+                            }
+                            let detail = "fork \(fork), \(role.name), warm \(warm)"
+                            Self.pushExtCodeArguments(m, size: .ZERO, address: U256(from: H256(from: role.address)))
+
+                            m.evalLoop()
+
+                            expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                            expect(m.stack.data).to(beEmpty(), description: detail)
+                            expect(m.gas.remaining).to(equal(0), description: detail)
+                            expect(handler.isColdRequests).to(equal([role.address]), description: detail)
+                            expect(handler.warmTargetRequests).to(equal(warm ? [] : [role.address]), description: detail)
+                            expect(handler.codeRequests).to(beEmpty(), description: detail)
+                            expect(m.memory.effectiveLength).to(equal(0), description: detail)
+                        }
+                    }
+                }
+            }
+
+            it("copies the stored code of the executing account rather than the running code on every hard fork") {
+                let context = Machine.Context(targetAddress: address, callerAddress: TestHandler.address3, callValue: .ZERO)
+                let stored: [UInt8] = [0x11, 0x22, 0x33]
+                for (fork, coldCost, _) in Self.prices {
+                    // One copied word and one word of new memory cost 3 each.
+                    let m = TestMachine.machine(opcode: .EXTCODECOPY, gasLimit: coldCost + 6, context: context, hardFork: fork)
+                    let handler = m.handler as! TestHandler
+                    handler.codes[address] = stored
+                    Self.pushExtCodeArguments(m, size: U256(from: 3), address: word)
+
+                    m.evalLoop()
+
+                    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: "fork \(fork)")
+                    expect(m.code).to(equal([Opcode.EXTCODECOPY.rawValue]), description: "fork \(fork)")
+                    expect(m.gas.remaining).to(equal(0), description: "fork \(fork)")
+                    expect(m.memory.get(offset: 0, size: 3)).to(equal(stored), description: "fork \(fork)")
+                    expect(handler.codeRequests).to(equal([address]), description: "fork \(fork)")
+                }
+            }
+
             it("rejects every insufficient stack depth before gas or account access") {
                 for count in 0 ..< 4 {
                     let m = TestMachine.machine(opcode: .EXTCODECOPY, gasLimit: 3000)
@@ -344,7 +397,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
             #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("reports allocation failure before consuming the stack or fetching code") {
                 for initialized in [false, true] {
-                    let memory = FailingAllocationMemory()
+                    let memory = FailingAllocationMemory(limit: .max)
                     let handler = TestHandler()
                     let m = Machine(data: [], code: [Opcode.EXTCODECOPY.rawValue], gasLimit: 3000, memory: memory, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
                     if initialized {

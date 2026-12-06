@@ -55,6 +55,39 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                 }
             }
 
+            it("prices the executing account, its caller, the coinbase and a precompile by the journal alone") {
+                let caller = TestHandler.address3
+                let precompile = H160(from: [UInt8](repeating: 0, count: 19) + [1])
+                let context = Machine.Context(targetAddress: address, callerAddress: caller, callValue: .ZERO)
+                // TestHandler reports address1 as the origin and address2 as the coinbase.
+                let roles: [(name: String, address: H160)] = [
+                    ("executing account", address), ("caller", caller), ("coinbase", TestHandler.address2), ("precompile", precompile)
+                ]
+                for fork in HardFork.allCases.drop(while: { $0 != .Berlin }) {
+                    for role in roles {
+                        for warm in [false, true] {
+                            let m = TestMachine.machine(opcode: .EXTCODEHASH, gasLimit: warm ? 100 : 2600, context: context, hardFork: fork)
+                            let handler = m.handler as! TestHandler
+                            handler.codeHashes[role.address] = hash
+                            if warm {
+                                handler.accessedAddresses.insert(role.address)
+                            }
+                            let detail = "fork \(fork), \(role.name), warm \(warm)"
+                            expect(m.stack.push(value: U256(from: H256(from: role.address)))).to(beSuccess())
+
+                            m.evalLoop()
+
+                            expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                            expect(m.stack.data).to(equal([U256(from: hash)]), description: detail)
+                            expect(m.gas.remaining).to(equal(0), description: detail)
+                            expect(handler.isColdRequests).to(equal([role.address]), description: detail)
+                            expect(handler.warmTargetRequests).to(equal(warm ? [] : [role.address]), description: detail)
+                            expect(handler.codeHashRequests).to(equal([role.address]), description: detail)
+                        }
+                    }
+                }
+            }
+
             it("is unavailable before Constantinople, even with an empty stack") {
                 for fork in [HardFork.Frontier, .Homestead, .Tangerine, .SpuriousDragon, .Byzantium] {
                     for count in [0, 1] {

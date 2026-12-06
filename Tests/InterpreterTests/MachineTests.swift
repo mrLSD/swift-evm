@@ -463,7 +463,7 @@ final class InterpreterMachineTestsSpec: QuickSpec {
             it("stops memory reads and writes with a fatal error on allocation failure") {
                 for opcode in [Opcode.MLOAD, .MSTORE] {
                     for initialized in [false, true] {
-                        let memory = FailingAllocationMemory()
+                        let memory = FailingAllocationMemory(limit: .max)
                         if initialized {
                             expect(memory.set(offset: 0, value: [0xAB], size: 1)).to(beSuccess())
                         }
@@ -521,7 +521,7 @@ final class InterpreterMachineTestsSpec: QuickSpec {
             }
 
             it("does not allocate for empty or already paid memory ranges") {
-                let memory = FailingAllocationMemory()
+                let memory = FailingAllocationMemory(limit: .max)
                 let m = Machine(
                     data: [], code: [], gasLimit: 100, memory: memory,
                     context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague

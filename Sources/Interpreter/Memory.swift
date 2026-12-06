@@ -33,11 +33,6 @@ public class Memory {
         self.limit = limit
     }
 
-    /// Creates a new memory instance that can be shared between calls.
-    init() {
-        self.limit = Int.max
-    }
-
     #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
     /// Allocation boundary; overrides must return malloc-compatible storage or nil.
     func allocateBuffer(byteCount: Int) -> UnsafeMutableRawPointer? {

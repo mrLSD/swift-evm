@@ -227,7 +227,7 @@ final class MCopySpec: QuickSpec {
             #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("reports allocation failure before consuming operands or copying bytes") {
                 for initialized in [false, true] {
-                    let memory = FailingAllocationMemory()
+                    let memory = FailingAllocationMemory(limit: .max)
                     let m = Machine(data: [], code: [Opcode.MCOPY.rawValue], gasLimit: 12, memory: memory,
                                     context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague)
                     if initialized {

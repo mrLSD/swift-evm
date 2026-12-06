@@ -646,10 +646,58 @@ final class ExecutorSpec: QuickSpec {
                             expect(state.metadata.accessed?.addresses).to(equal(Set([b])), description: detail)
                             expect(state.parent?.metadata.accessed?.addresses).to(equal(Set([a])), description: detail)
 
+                            let c = TestHandler.address3
+                            state.enter(gasLimit: 0, isStatic: true)
+                            expect(executor.isCold(address: c)).to(beTrue(), description: detail)
+                            executor.warmTarget(address: c)
+                            expect(executor.isCold(address: c)).to(beFalse(), description: detail)
+
+                            state.enter(gasLimit: 0, isStatic: true)
+                            for address in [a, b, c] {
+                                expect(executor.isCold(address: address)).to(beFalse(), description: "fork \(fork), address \(address)")
+                            }
+
+                            expect(state.metadata.accessed?.addresses).to(beEmpty(), description: detail)
+
+                            state.exitRevert()
+                            expect(executor.isCold(address: c)).to(beFalse(), description: detail)
+
+                            state.exitRevert()
+                            expect(executor.isCold(address: c)).to(beTrue(), description: detail)
+
                             exit.apply(state)
                             expect(executor.isCold(address: b)).to(equal(!exit.commits), description: detail)
                             expect(state.metadata.accessed?.addresses).to(equal(exit.commits ? Set([a, b]) : Set([a])), description: detail)
                         }
+                    }
+                }
+
+                it("charges 2600 gas for the first BALANCE of 0x01 with an empty journal and 100 for the next") {
+                    let address = H160(from: [UInt8](repeating: 0, count: 19) + [1])
+                    let balance = U256(from: 42)
+                    let forks = HardFork.allCases.drop(while: { $0 != .Berlin })
+                    expect(forks.first).to(equal(.Berlin))
+                    for fork in forks {
+                        let detail = "fork \(fork)"
+                        let backend = MockBackend()
+                        backend.accounts[address] = BasicAccount(balance: balance, nonce: 0)
+                        let state = MemoryState(gasLimit: 2700, backend: backend, hardFork: fork)
+                        let m = machine(Executor(state: state), code: [Opcode.BALANCE.rawValue, Opcode.BALANCE.rawValue], gas: 2700)
+                        expect(state.metadata.accessed?.addresses).to(beEmpty(), description: detail)
+                        expect(m.stack.push(value: U256(from: 1))).to(beSuccess(), description: detail)
+
+                        m.step()
+
+                        expect(m.gas.remaining).to(equal(100), description: detail)
+                        expect(state.metadata.accessed?.addresses).to(equal(Set([address])), description: detail)
+                        expect(m.stack.data).to(equal([balance]), description: detail)
+                        expect(m.stack.push(value: U256(from: 1))).to(beSuccess(), description: detail)
+
+                        m.evalLoop()
+
+                        expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                        expect(m.gas.remaining).to(equal(0), description: detail)
+                        expect(m.stack.data).to(equal([balance, balance]), description: detail)
                     }
                 }
 
@@ -680,6 +728,7 @@ final class ExecutorSpec: QuickSpec {
                         state.enter(gasLimit: 0, isStatic: false)
                         readColdB()
                         expect(state.metadata.accessed?.addresses).to(equal(Set([b])))
+
                         state.exitRevert()
                         expect(state.metadata.accessed?.addresses).to(equal(Set([a])))
                         readColdB()
@@ -1095,8 +1144,6 @@ final class ExecutorSpec: QuickSpec {
                 }
 
                 it("uses the hard fork of the supplied state") {
-                    expect(HardFork.latest()).toNot(equal(.Frontier))
-
                     for fork in HardFork.allCases {
                         let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
                         let executor = Executor(state: state, memoryLimit: 0)
@@ -1114,13 +1161,12 @@ final class ExecutorSpec: QuickSpec {
                     }
                 }
 
-                it("defaults the memory limit to Int.max in every hard fork, as for a machine without a limit") {
+                it("defaults the memory limit to Int.max in every hard fork") {
                     for fork in HardFork.allCases {
                         let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
                         let executor = Executor(state: state)
 
                         expect(executor.memoryLimit).to(equal(Int.max), description: "fork \(fork)")
-                        expect(executor.memoryLimit).to(equal(Memory().limit), description: "fork \(fork)")
                     }
                 }
 

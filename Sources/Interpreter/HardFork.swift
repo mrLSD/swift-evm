@@ -28,10 +28,6 @@ public enum HardFork: UInt8, CustomStringConvertible, CaseIterable, Sendable {
     // Osaka                  TBD
     case Osaka
 
-    static func latest() -> Self {
-        .Prague
-    }
-
     func isFrontier() -> Bool {
         self.rawValue >= Self.Frontier.rawValue
     }

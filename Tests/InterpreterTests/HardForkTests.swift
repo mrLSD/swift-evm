@@ -37,10 +37,6 @@ final class InterpreterHardForkSpec: QuickSpec {
                         )
                     }
                 }
-
-                it("latest hard fork should be correct") {
-                    expect(HardFork.latest()).to(equal(HardFork.Prague))
-                }
             }
 
             context("HardFork in Machine") {

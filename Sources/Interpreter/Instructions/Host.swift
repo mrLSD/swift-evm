@@ -11,20 +11,22 @@ enum HostInstructions {
         // Stack size was verified above; this unwrap cannot fail.
         let address = m.stackPopH256()!.toH160()
 
-        // Calculate gas depending on hard fork
         var gasCost: UInt64 = 0
         if m.hardFork.isBerlin() {
+            // EIP-2929 charges 2600 gas for a cold account access and 100 for a warm one.
             let isCold = m.handler.isCold(address: address)
             if isCold {
                 m.handler.warmTarget(address: address)
             }
             gasCost = GasCost.warmOrColdCost(isCold: isCold)
         } else if m.hardFork.isIstanbul() {
-            // EIP-1884: Repricing for trie-size-dependent opcodes
+            // EIP-1884 raised BALANCE to 700 gas as state trie lookups became more expensive.
             gasCost = 700
         } else if m.hardFork.isTangerine() {
+            // EIP-150 raised BALANCE from 20 to 400 gas to reflect the cost of reading account state.
             gasCost = 400
         } else {
+            // Frontier and Homestead used the original fixed price of 20 gas.
             gasCost = 20
         }
         if !m.gasRecordCost(cost: gasCost) {

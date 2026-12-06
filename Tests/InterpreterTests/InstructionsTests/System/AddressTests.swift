@@ -32,7 +32,7 @@ final class InstructionAddressSpec: QuickSpec {
                 let context = Machine.Context(targetAddress: TestHandler.address1,
                                               callerAddress: TestHandler.address2,
                                               callValue: U256.ZERO)
-                let m = TestMachine.machine(opcode: Opcode.ADDRESS, gasLimit: 10, context: context, hardFork: .latest())
+                let m = TestMachine.machine(opcode: Opcode.ADDRESS, gasLimit: 10, context: context, hardFork: .Prague)
 
                 m.evalLoop()
 

@@ -69,7 +69,7 @@ final class InterpreterMemorySpec: QuickSpec {
                     expect(bounded.resize(end: 33)).to(beFalse())
                     expect(bounded.allocationSizes).to(equal([32]))
 
-                    let unlimited = FailingAllocationMemory()
+                    let unlimited = FailingAllocationMemory(limit: .max)
                     for end in [Int.max - 30, Int.max] {
                         expect(unlimited.resize(end: end)).to(beFalse())
                     }
@@ -164,7 +164,7 @@ final class InterpreterMemorySpec: QuickSpec {
                 }
 
                 it("rejects word access outside its precondition domain") {
-                    let memory = Memory()
+                    let memory = Memory(limit: .max)
                     for offset in [-1, 0, Int.max] {
                         expect(captureStandardError {
                             expect { _ = memory.getWord(offset: offset) }.to(throwAssertion())
@@ -179,7 +179,7 @@ final class InterpreterMemorySpec: QuickSpec {
             #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             context("allocation failure") {
                 it("preserves length and contents when allocation or reallocation fails, and can retry") {
-                    let memory = FailingAllocationMemory()
+                    let memory = FailingAllocationMemory(limit: .max)
                     memory.failAllocations = true
                     expect(memory.resize(end: 1)).to(beFalse())
                     expect(memory.effectiveLength).to(equal(0))
@@ -207,7 +207,7 @@ final class InterpreterMemorySpec: QuickSpec {
                     ]
                     for operation in operations {
                         for initialized in [false, true] {
-                            let memory = FailingAllocationMemory()
+                            let memory = FailingAllocationMemory(limit: .max)
                             if initialized {
                                 expect(memory.set(offset: 0, value: [0xAB], size: 1)).to(beSuccess())
                             }
@@ -358,7 +358,7 @@ final class InterpreterMemorySpec: QuickSpec {
 
             context("Set memory method") {
                 it("zero size") {
-                    let memory = Memory()
+                    let memory = Memory(limit: .max)
                     let res1 = memory.resize(offset: 0, size: 3)
                     expect(res1).to(beTrue())
                     expect(memory.set(offset: 0, value: [1, 1], size: 0)).to(beSuccess())
@@ -412,7 +412,7 @@ final class InterpreterMemorySpec: QuickSpec {
 
             context("Copy memory method") {
                 it("zero size") {
-                    let memory = Memory()
+                    let memory = Memory(limit: .max)
                     let res1 = memory.resize(offset: 0, size: 3)
                     expect(res1).to(beTrue())
                     expect(memory.copy(srcOffset: 0, dstOffset: 2, size: 0)).to(beSuccess())
@@ -422,7 +422,7 @@ final class InterpreterMemorySpec: QuickSpec {
                 }
 
                 it("srcOffset == dstOffset") {
-                    let memory = Memory()
+                    let memory = Memory(limit: .max)
                     let res1 = memory.resize(offset: 0, size: 3)
                     expect(res1).to(beTrue())
                     expect(memory.copy(srcOffset: 2, dstOffset: 2, size: 2)).to(beSuccess())
@@ -440,7 +440,7 @@ final class InterpreterMemorySpec: QuickSpec {
                 }
 
                 it("copy success") {
-                    let memory = Memory()
+                    let memory = Memory(limit: .max)
                     let res1 = memory.resize(offset: 0, size: 3)
                     expect(res1).to(beTrue())
                     expect(memory.set(offset: 0, value: [UInt8](repeating: 1, count: 16), size: 16)).to(beSuccess())
@@ -465,7 +465,7 @@ final class InterpreterMemorySpec: QuickSpec {
 
             context("CopyData memory method") {
                 it("zero size") {
-                    let memory = Memory()
+                    let memory = Memory(limit: .max)
                     let res1 = memory.resize(offset: 0, size: 3)
                     expect(res1).to(beTrue())
                     expect(memory.copyData(memoryOffset: 1, dataOffset: 2, size: 0, data: [1])).to(beSuccess())

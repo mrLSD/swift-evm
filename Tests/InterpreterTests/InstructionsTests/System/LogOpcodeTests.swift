@@ -269,7 +269,7 @@ final class InstructionLogSpec: QuickSpec {
             #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("reports a fatal error without emitting on allocation or reallocation failure") {
                 for initialized in [false, true] {
-                    let memory = FailingAllocationMemory()
+                    let memory = FailingAllocationMemory(limit: .max)
                     let handler = TestHandler()
                     let m = Machine(data: [], code: [Opcode.LOG0.rawValue], gasLimit: 1000, memory: memory, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
                     if initialized {
