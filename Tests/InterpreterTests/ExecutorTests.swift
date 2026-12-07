@@ -598,6 +598,203 @@ final class ExecutorSpec: QuickSpec {
                 }
             }
 
+            context("transaction warming") {
+                let caller = TestHandler.address1
+                let target = TestHandler.address2
+                let listed = TestHandler.address3
+                let precompile = H160(from: [UInt8](repeating: 0, count: 19) + [1])
+                let berlinOnward = HardFork.allCases.drop(while: { $0 != .Berlin })
+                let beforeShanghai = berlinOnward.prefix(while: { $0 != .Shanghai })
+                let fromShanghai = berlinOnward.drop(while: { $0 != .Shanghai })
+
+                func accountReads(_ backend: MockBackend) -> [H160] {
+                    backend.existsRequests + backend.basicRequests + backend.codeRequests + backend.codeHashRequests + backend.hasCodeRequests
+                }
+
+                it("leaves pre-Berlin state untouched even with a nonempty access list") {
+                    let forks = HardFork.allCases.prefix(while: { $0 != .Berlin })
+                    expect(forks.last).to(equal(.Istanbul))
+
+                    for fork in forks {
+                        let backend = MockBackend()
+                        let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
+                        let before = state.metadata
+                        let accessList = [AccessListItem(address: listed, storageKeys: [.MAX])]
+                        Executor(state: state).warmAddressesAndStorage(caller: caller, address: target, accessList: accessList)
+                        let detail = "fork \(fork)"
+
+                        expect(state.metadata).to(equal(before), description: detail)
+                        expect(state.metadata.accessed).to(beNil(), description: detail)
+                        expect(state.accounts).to(beEmpty(), description: detail)
+                        expect(accountReads(backend)).to(beEmpty(), description: detail)
+                        expect(backend.storageRequests).to(equal(0), description: detail)
+                        expect(backend.coinbaseRequests).to(equal(0), description: detail)
+                    }
+                }
+
+                it("warms the participants and listed slots from Berlin and adds coinbase from Shanghai") {
+                    expect(beforeShanghai.first).to(equal(.Berlin))
+                    expect(beforeShanghai.last).to(equal(.Paris))
+                    expect(fromShanghai.first).to(equal(.Shanghai))
+
+                    for (forks, warmsCoinbase) in [(beforeShanghai, false), (fromShanghai, true)] {
+                        for fork in forks {
+                            let backend = MockBackend()
+                            var gas = Gas(limit: 100)
+                            _ = gas.recordCost(cost: 20)
+                            gas.recordRefund(refund: 5)
+                            let state = MemoryState(metadata: .init(gasometer: gas, hardFork: fork), backend: backend)
+                            let key = backend.storageKey1
+                            let accessList: [AccessListItem] = [
+                                .init(address: listed, storageKeys: [key, key]),
+                                .init(address: backend.sender, storageKeys: []),
+                                .init(address: listed, storageKeys: [.MAX]),
+                                .init(address: target, storageKeys: [.ZERO]),
+                                .init(address: caller, storageKeys: [key, .ZERO, .MAX]),
+                            ]
+                            Executor(state: state).warmAddressesAndStorage(caller: caller, address: target, accessList: accessList)
+                            let detail = "fork \(fork)"
+
+                            var addresses: Set<H160> = [caller, target, listed, backend.sender]
+                            if warmsCoinbase {
+                                addresses.insert(backend.coinBase)
+                            }
+
+                            expect(state.metadata.accessed?.addresses).to(equal(addresses), description: detail)
+                            expect(state.isCold(backend.coinBase)).to(equal(!warmsCoinbase), description: detail)
+                            expect(backend.coinbaseRequests).to(equal(warmsCoinbase ? 1 : 0), description: detail)
+
+                            let slots: Set<MemoryState.Storage> = [
+                                .init(address: listed, index: key), .init(address: listed, index: .MAX), .init(address: target, index: .ZERO),
+                                .init(address: caller, index: key), .init(address: caller, index: .ZERO), .init(address: caller, index: .MAX),
+                            ]
+
+                            expect(state.metadata.accessed?.storage).to(equal(slots), description: detail)
+                            expect(state.isStorageCold(address: listed, key: .ZERO)).to(beTrue(), description: detail)
+                            expect(state.metadata.gasometer).to(equal(gas), description: detail)
+                            expect(state.accounts).to(beEmpty(), description: detail)
+                            expect(accountReads(backend)).to(beEmpty(), description: detail)
+                            expect(backend.storageRequests).to(equal(0), description: detail)
+                        }
+                    }
+                }
+
+                it("preserves existing warmth when caller, recipient and coinbase coincide") {
+                    for (forks, coinbaseRequests) in [(beforeShanghai, 0), (fromShanghai, 1)] {
+                        for fork in forks {
+                            let backend = MockBackend()
+                            let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                            state.metadata.accessAddress(listed)
+                            state.metadata.accessStorage(address: listed, key: .MAX)
+                            Executor(state: state).warmAddressesAndStorage(caller: backend.coinBase, address: backend.coinBase, accessList: [])
+                            let detail = "fork \(fork)"
+
+                            expect(state.metadata.accessed?.addresses).to(equal(Set([listed, backend.coinBase])), description: detail)
+                            expect(state.isStorageCold(address: listed, key: .MAX)).to(beFalse(), description: detail)
+                            expect(backend.coinbaseRequests).to(equal(coinbaseRequests), description: detail)
+                        }
+                    }
+                }
+
+                it("records the entries in the current substate, so its revert drops them") {
+                    for fork in berlinOnward {
+                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        state.enter(gasLimit: 0, isStatic: false)
+                        let accessList = [AccessListItem(address: listed, storageKeys: [.MAX])]
+                        Executor(state: state).warmAddressesAndStorage(caller: caller, address: target, accessList: accessList)
+                        let detail = "fork \(fork)"
+
+                        expect(state.isCold(caller)).to(beFalse(), description: detail)
+                        expect(state.isCold(target)).to(beFalse(), description: detail)
+                        expect(state.isCold(listed)).to(beFalse(), description: detail)
+                        expect(state.isStorageCold(address: listed, key: .MAX)).to(beFalse(), description: detail)
+
+                        state.exitRevert()
+
+                        expect(state.metadata.accessed?.addresses).to(beEmpty(), description: detail)
+                        expect(state.metadata.accessed?.storage).to(beEmpty(), description: detail)
+                    }
+                }
+
+                it("keeps the transaction's warm entries visible across a reverted child") {
+                    for fork in berlinOnward {
+                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        let accessList = [AccessListItem(address: listed, storageKeys: [.MAX])]
+                        Executor(state: state).warmAddressesAndStorage(caller: caller, address: target, accessList: accessList)
+                        let detail = "fork \(fork)"
+                        state.enter(gasLimit: 0, isStatic: false)
+
+                        expect(state.isCold(caller)).to(beFalse(), description: detail)
+                        expect(state.isCold(target)).to(beFalse(), description: detail)
+                        expect(state.isCold(listed)).to(beFalse(), description: detail)
+                        expect(state.isStorageCold(address: listed, key: .MAX)).to(beFalse(), description: detail)
+
+                        state.metadata.accessStorage(address: listed, key: .ZERO)
+                        state.exitRevert()
+
+                        expect(state.isCold(caller)).to(beFalse(), description: detail)
+                        expect(state.isCold(target)).to(beFalse(), description: detail)
+                        expect(state.isCold(listed)).to(beFalse(), description: detail)
+                        expect(state.isStorageCold(address: listed, key: .MAX)).to(beFalse(), description: detail)
+                        expect(state.isStorageCold(address: listed, key: .ZERO)).to(beTrue(), description: detail)
+                    }
+                }
+
+                it("warms only the caller, the recipient and, from Shanghai, the coinbase when the access list is empty") {
+                    for (forks, warmsCoinbase) in [(beforeShanghai, false), (fromShanghai, true)] {
+                        for fork in forks {
+                            let backend = MockBackend()
+                            let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                            Executor(state: state).warmAddressesAndStorage(caller: caller, address: target, accessList: [])
+                            let detail = "fork \(fork)"
+                            let addresses: Set<H160> = warmsCoinbase ? [caller, target, backend.coinBase] : [caller, target]
+
+                            expect(state.metadata.accessed?.addresses).to(equal(addresses), description: detail)
+                            expect(state.metadata.accessed?.storage).to(beEmpty(), description: detail)
+                        }
+                    }
+                }
+
+                it("prices BALANCE of the caller, the recipient and a listed address as warm and of another address as cold") {
+                    let unlisted = H160(from: [UInt8](repeating: 0x77, count: 20))
+
+                    for fork in berlinOnward {
+                        let state = MemoryState(gasLimit: 3000, backend: MockBackend(), hardFork: fork)
+                        let executor = Executor(state: state)
+                        executor.warmAddressesAndStorage(caller: caller, address: target, accessList: [.init(address: listed, storageKeys: [])])
+                        let m = Machine(data: [], code: [UInt8](repeating: Opcode.BALANCE.rawValue, count: 4), gasLimit: 3000, memoryLimit: 0,
+                                        context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: fork)
+                        let steps: [(address: H160, remaining: UInt64)] = [(caller, 2900), (target, 2800), (listed, 2700), (unlisted, 100)]
+
+                        for step in steps {
+                            let detail = "fork \(fork), address \(step.address)"
+                            expect(m.stack.push(value: U256(from: H256(from: step.address)))).to(beSuccess(), description: detail)
+
+                            m.step()
+
+                            expect(m.machineStatus).to(equal(.Continue), description: detail)
+                            expect(m.gas.remaining).to(equal(step.remaining), description: detail)
+                        }
+                    }
+                }
+
+                it("leaves an unlisted 0x01 cold when the transaction targets another address") {
+                    for fork in berlinOnward {
+                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        Executor(state: state).warmAddressesAndStorage(caller: caller, address: target, accessList: [])
+                        expect(state.isCold(precompile)).to(beTrue(), description: "fork \(fork)")
+                    }
+                }
+
+                it("warms 0x01 as the transaction recipient even with an empty access list") {
+                    for fork in berlinOnward {
+                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        Executor(state: state).warmAddressesAndStorage(caller: caller, address: precompile, accessList: [])
+                        expect(state.isCold(precompile)).to(beFalse(), description: "fork \(fork)")
+                    }
+                }
+            }
+
             context("access journal") {
                 let a = TestHandler.address1
                 let b = TestHandler.address2
