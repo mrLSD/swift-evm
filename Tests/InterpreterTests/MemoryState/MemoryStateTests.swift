@@ -10,6 +10,7 @@ final class MockBackend: Backend {
     var accounts: [H160: BasicAccount] = [:]
     var existsRequests: [H160] = []
     var basicRequests: [H160] = []
+    var coinbaseRequests = 0
     var codes: [H160: [UInt8]] = [:]
     var codeHashes: [H160: H256] = [:]
     var codeRequests: [H160] = []
@@ -17,6 +18,7 @@ final class MockBackend: Backend {
     var codeHashRequests: [H160] = []
     var hasCodeRequests: [H160] = []
     var storages: [H160: [H256: H256]] = [:]
+    var storageRequests = 0
     var randomness: H256? = H256(from: U256(from: 22))
     var blobHashes: [UInt: U256] = [0: U256(from: 601)]
 
@@ -48,7 +50,8 @@ final class MockBackend: Backend {
     }
 
     func blockCoinbase() -> H160 {
-        coinBase
+        coinbaseRequests += 1
+        return coinBase
     }
 
     func blockTimestamp() -> U256 {
@@ -119,7 +122,8 @@ final class MockBackend: Backend {
     }
 
     func storage(address: H160, index: H256) -> H256 {
-        storages[address]?[index] ?? H256.ZERO
+        storageRequests += 1
+        return storages[address]?[index] ?? H256.ZERO
     }
 
     func isEmptyStorage(address: H160) -> Bool {

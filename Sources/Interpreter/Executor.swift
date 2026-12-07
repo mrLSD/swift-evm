@@ -50,6 +50,30 @@ public final class Executor {
         return !hardFork.isSpuriousDragon() || !state.isEmpty(address: address)
     }
 
+    /// Warms the transaction sender, destination and access-list addresses and storage slots from Berlin
+    /// (EIP-2929 and EIP-2930). From Shanghai, the block's coinbase also starts warm (EIP-3651).
+    /// Entries are recorded in the current substate so child calls inherit them.
+    /// Precompile addresses are not warmed as a set; one starts warm only when it is one of the addresses above.
+    func warmAddressesAndStorage(caller: H160, address: H160, accessList: [AccessListItem]) {
+        guard hardFork.isBerlin() else {
+            return
+        }
+
+        state.metadata.accessAddress(caller)
+        state.metadata.accessAddress(address)
+        if hardFork.isShanghai() {
+            let coinbase = state.blockCoinbase()
+            state.metadata.accessAddress(coinbase)
+        }
+
+        for item in accessList {
+            state.metadata.accessAddress(item.address)
+            for key in item.storageKeys {
+                state.metadata.accessStorage(address: item.address, key: key)
+            }
+        }
+    }
+
     /// Returns the code for a top-level call, resolving one delegation level from Prague onward.
     /// The delegate is warmed in the current substate; its code is returned without following further delegations.
     ///
