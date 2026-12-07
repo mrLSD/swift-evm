@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-07
+
+The `Interpreter` module adds a public type for EIP-2930 access-list entries. Existing clients can upgrade without source changes. The executor also gains an internal helper for recording initial transaction warmth.
+
+### Added
+- **Public `AccessListItem` API.** `AccessListItem(address: H160, storageKeys: [H256])` creates an immutable entry with public `address` and `storageKeys` properties. It accepts an empty key list and preserves key order and duplicates. The type conforms to `Equatable` and `Sendable`, so host transactions can use `[AccessListItem]` and retain both conformances. Equality compares the address and the full key sequence ([#141]).
+- **Initial address and storage warmth.** When invoked, `Executor.warmAddressesAndStorage(caller:address:accessList:)` does nothing before Berlin. From Berlin it warms the sender, recipient, each listed address (including entries with no keys), and each listed address/key pair. From Shanghai it also reads and warms the block coinbase. The helper adds entries to the current substate's journal, preserves existing entries, and leaves gas and refunds intact. Precompiles receive no automatic warmth as a group. The helper is internal and has no transaction entry point calling it yet. `SLOAD` and `SSTORE` still price slots through the machine's separate slot journal ([#141]).
+
+### Tests
+- **Public API and external use.** Tests cover empty lists, zero and maximum addresses and keys, order- and duplicate-sensitive equality, and an `Equatable`, `Sendable` host transaction. The Linux consumer now constructs an entry and reads both properties through ordinary module imports ([#141]).
+- **Fork boundaries and rollback.** Tests check the Berlin and Shanghai boundaries, duplicate entries and overlapping participant addresses, coinbase reads, and the absence of account or slot reads during warming. Child frames inherit parent entries, and reverting a child drops its additions. After explicit warming, `BALANCE` costs 100 gas for the caller, recipient and a listed address, and 2600 for a cold address. An unlisted `0x01` stays cold unless it qualifies in another role, such as the recipient ([#141]).
+
 ## [0.8.3] - 2026-12-06
 
 Account-access opcodes now see addresses warmed during call preparation or in a parent frame. From Prague, the first `EXTCODEHASH` of a delegation target already warmed by the executor costs 100 gas. Custom interpreter handlers and clients that construct `ExecutionState` directly require source changes.
@@ -1030,7 +1042,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 
 
 <!-- Versions -->
-[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/mrLSD/swift-evm/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/mrLSD/swift-evm/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/mrLSD/swift-evm/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/mrLSD/swift-evm/compare/v0.8.0...v0.8.1
@@ -1095,6 +1108,7 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 [0.1.0]: https://github.com/mrLSD/swift-evm/releases/tag/v0.1.0
 
 <!-- PRs -->
+[#141]: https://github.com/mrLSD/swift-evm/pull/141
 [#139]: https://github.com/mrLSD/swift-evm/pull/139
 [#137]: https://github.com/mrLSD/swift-evm/pull/137
 [#136]: https://github.com/mrLSD/swift-evm/pull/136
