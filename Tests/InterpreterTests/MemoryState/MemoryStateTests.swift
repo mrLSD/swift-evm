@@ -107,7 +107,8 @@ final class MockBackend: Backend {
         if let hash = codeHashes[address] {
             return hash
         }
-        guard let bytes = codes[address], !bytes.isEmpty else {
+        let bytes = codes[address] ?? []
+        guard !bytes.isEmpty else {
             return .KECCAK_EMPTY
         }
         return bytes.withUnsafeBytes { Keccak256.hash($0) }

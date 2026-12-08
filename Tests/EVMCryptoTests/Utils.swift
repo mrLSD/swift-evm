@@ -40,7 +40,7 @@ enum KeccakKAT {
                 bits = Int(line.dropFirst(6))!
             } else if line.hasPrefix("Msg = ") {
                 message = hexBytes(String(line.dropFirst(6)))
-            } else if line.hasPrefix("MD = "), bits % 8 == 0 {
+            } else if line.hasPrefix("MD = ") && bits % 8 == 0 {
                 // The empty message is written as `00`, so the byte count comes from `Len`.
                 let digest = try! H256.fromString(hex: String(line.dropFirst(5))).get()
                 vectors.append(KATVector(message: Array(message.prefix(bits / 8)), digest: digest))

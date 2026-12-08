@@ -252,10 +252,12 @@ final class ExecutorSpec: QuickSpec {
                             expect(state?.parent).to(beNil())
                         }
 
-                        guard case .Trap(let frame) = call(executor, to: address, value: 7, gas: 100000),
-                              let parent = state.parent
-                        else {
+                        guard case .Trap(let frame) = call(executor, to: address, value: 7, gas: 100000) else {
                             fail("Expected an open call frame on \(fork)")
+                            continue
+                        }
+                        guard let parent = state.parent else {
+                            fail("Expected a parent state for the open call frame on \(fork)")
                             continue
                         }
 

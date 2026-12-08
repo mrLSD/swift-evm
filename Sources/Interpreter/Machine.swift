@@ -448,6 +448,13 @@ public final class Machine {
         return self.jumpTable[index]
     }
 
+    /// Resolves a decoded opcode to its evaluator. An unknown byte skips the dispatch table.
+    private static func instruction(for opcode: Opcode?) -> (Opcode, EvalFunction)? {
+        guard let opcode else { return nil }
+        guard let evaluate = instructionsEvalTable[opcode.index] else { return nil }
+        return (opcode, evaluate)
+    }
+
     /// Provide one step for `Machine` execution.
     /// Starts execution automatically when the machine is `.NotStarted` and does nothing once it has exited.
     /// It will change Machine state.
@@ -482,7 +489,7 @@ public final class Machine {
         }
 
         // Evaluate opcode instruction
-        guard let op = rawOp, let evalFunc = Self.instructionsEvalTable[op.index] else {
+        guard let (op, evalFunc) = Self.instruction(for: rawOp) else {
             self.machineStatus = MachineStatus.Exit(ExitReason.Error(ExitError.InvalidOpcode(opcodeNum)))
             return
         }

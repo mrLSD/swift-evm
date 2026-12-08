@@ -224,7 +224,7 @@ enum GasCost {
         //
         // This quotient fits in UInt64 exactly when high < 512:
         // high >= 512 makes the first term at least 2^64.
-        guard !linearOverflow, high < quadraticDivisor else {
+        guard !linearOverflow && high < quadraticDivisor else {
             return (0, true)
         }
 

@@ -258,7 +258,7 @@ enum BitwiseInstructions {
         let op2 = m.stackPop()!
 
         var newValue = U256.ZERO
-        if !op2.isZero, op1 < U256(from: 256) {
+        if !op2.isZero && op1 < U256(from: 256) {
             // Force get Int, because we know it is less than 256
             let shift = op1.getInt!
             newValue = op2 << shift
@@ -288,7 +288,7 @@ enum BitwiseInstructions {
         let op2 = m.stackPop()!
 
         var newValue = U256.ZERO
-        if !op2.isZero, op1 < U256(from: 256) {
+        if !op2.isZero && op1 < U256(from: 256) {
             // Force get Int, because we know it is less than 256
             let shift = op1.getInt!
             newValue = op2 >> shift

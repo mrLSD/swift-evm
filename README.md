@@ -167,6 +167,14 @@ We welcome contributions from EVM experts and systems engineers. To maintain the
 
 ### Development Environment
 
+The SwiftFormat CLI reads the repository's `.swiftformat`. SwiftFormat for
+Xcode uses app-wide settings. In the host application's **Rules** tab, turn off
+`andOperator`, `nestedIf`, and `repeatedGuard` to preserve explicit Boolean
+operators and separate checks in `if`, `guard`, and `while`. Changing these
+three switches preserves your other formatting preferences. If you load a
+configuration through the **File** menu, reload it after the file changes.
+[SwiftFormat's Xcode extension documentation](https://github.com/nicklockwood/SwiftFormat#xcode-source-editor-extension)
+
 On macOS, `Build & test package` runs the default configuration (CryptoSwift
 with tracing off). A suffix such as `- full tracing` or `- TinyKeccak` names
 the options enabled for that run. Each selected configuration builds the
@@ -183,8 +191,21 @@ Keccak by default.
 Changes to `Sources/EVMCrypto/`, `Tests/EVMCryptoTests/`, `Sources/PrimitiveTypes/`,
 `Package.swift`, `Package.resolved`, the Swift workflow, or `.codecov.yml` run
 `EVMCryptoTests` on both Keccak backends.
-Changes limited to the three test targets run the selected builds and skip lint
-because SwiftLint excludes `Tests/`. A change to `.swiftlint.yml` alone runs lint.
+Changes to Swift tests also run the condition check. It parses tracked Swift
+files, including tests, package manifests, and the Linux consumer, and reports
+the location of any comma separating conditions in `if`, `guard`, or `while`.
+Commas in tuples, arguments, and patterns are valid. SwiftLint retains its existing
+exclusion for `Tests/`. Changes limited to `.swiftformat`, `.swiftlint.yml`, or
+the condition checker run the lint job.
+
+To run the check from the repository root:
+
+```bash
+resources=$(swift -print-target-info | sed -n 's/^ *"runtimeResourcePath": "\(.*\)"/\1/p')
+host="${resources:?Cannot locate Swift toolchain resources}/host"
+git ls-files -z -- '*.swift' | xargs -0 swift -I "$host" -L "$host" -lSwiftParser -lSwiftSyntax \
+  .github/ci/check-swift-conditions.swift
+```
 
 Pushes to `master` and PRs targeting it use the same file filters. Pushes
 compare the branch before and after the entire push. PRs compare the head
@@ -196,14 +217,16 @@ trigger the full suite.
 Each job has a ten-minute limit. Branch protection can require `Verify CI results`,
 which succeeds when all selected jobs pass.
 
-The one-GiB jobs use the debug test bundles from the two builds without tracing.
+The one-GiB jobs build a release test bundle without tracing for each backend,
+with `-enable-testing` for the tests' `@testable` imports. Release keeps these
+jobs fast; they report no coverage.
 To reproduce locally on macOS, run these commands from the package root (use
 `--traits TinyKeccak` in both Swift commands for the native backend).
 CryptoSwift needs several GiB of RAM for the message and its input copy.
 
 ```bash
-swift build -c debug --build-tests --disable-default-traits
-bin=$(swift build -c debug --show-bin-path --disable-default-traits)
+swift build -c release --build-tests -Xswiftc -enable-testing --disable-default-traits
+bin=$(swift build -c release --show-bin-path --disable-default-traits)
 EVM_KECCAK_EXTREMELY_LONG_KAT=1 xcrun xctest -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$bin/SwiftEVMPackageTests.xctest"
 ```
 

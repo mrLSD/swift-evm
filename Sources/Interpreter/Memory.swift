@@ -95,8 +95,11 @@ public class Memory {
         guard end > self.effectiveLength else {
             return true
         }
+        guard let newSize = Memory.ceil32(end) else {
+            return false
+        }
         // The limit bounds the allocation itself, for reads as well as writes.
-        guard let newSize = Memory.ceil32(end), newSize <= self.limit else {
+        guard newSize <= self.limit else {
             return false
         }
 
@@ -151,14 +154,16 @@ public class Memory {
     /// - Note: The copy operation is safely bounded by the Memory's effective length.
     func get(offset: Int, size: Int) -> [UInt8] {
         var result = [UInt8](repeating: 0, count: size)
-        guard size > 0, offset < self.effectiveLength, let buf = self.buffer else {
+        guard size > 0 && offset < self.effectiveLength else {
             return result
         }
-        let copySize = size > self.effectiveLength - offset ? self.effectiveLength - offset : size
+        if let buf = self.buffer {
+            let copySize = size > self.effectiveLength - offset ? self.effectiveLength - offset : size
 
-        // After all validation check we can guaranty that copySize is non zero
-        result.withUnsafeMutableBytes { dest in
-            Self.memCpy(dstPtr: dest.baseAddress!, srcPtr: buf.advanced(by: offset), count: copySize)
+            // The validated range is nonempty, so the destination has a base address.
+            result.withUnsafeMutableBytes { dest in
+                Self.memCpy(dstPtr: dest.baseAddress!, srcPtr: buf.advanced(by: offset), count: copySize)
+            }
         }
         return result
     }

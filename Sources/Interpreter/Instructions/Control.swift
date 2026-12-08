@@ -50,11 +50,13 @@ enum ControlInstructions {
         // Get jump destination
         let target = m.stackPop()!
 
-        if let dest = target.getInt, m.isValidJumpDestination(at: dest) {
-            m.machineStatus = Machine.MachineStatus.Jump(dest)
-        } else {
-            m.machineStatus = Machine.MachineStatus.Exit(Machine.ExitReason.Error(.InvalidJump))
+        if let dest = target.getInt {
+            if m.isValidJumpDestination(at: dest) {
+                m.machineStatus = Machine.MachineStatus.Jump(dest)
+                return
+            }
         }
+        m.machineStatus = Machine.MachineStatus.Exit(Machine.ExitReason.Error(.InvalidJump))
     }
 
     /// Conditionally jumps to a destination popped from the stack when the condition value is non\-zero.
@@ -80,11 +82,13 @@ enum ControlInstructions {
             return
         }
 
-        if let dest = target.getInt, m.isValidJumpDestination(at: dest) {
-            m.machineStatus = Machine.MachineStatus.Jump(dest)
-        } else {
-            m.machineStatus = Machine.MachineStatus.Exit(Machine.ExitReason.Error(.InvalidJump))
+        if let dest = target.getInt {
+            if m.isValidJumpDestination(at: dest) {
+                m.machineStatus = Machine.MachineStatus.Jump(dest)
+                return
+            }
         }
+        m.machineStatus = Machine.MachineStatus.Exit(Machine.ExitReason.Error(.InvalidJump))
     }
 
     /// Returns successfully, setting the return data range from memory (`offset`, `length`) popped from the stack.
