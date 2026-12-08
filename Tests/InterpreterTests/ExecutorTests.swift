@@ -795,6 +795,258 @@ final class ExecutorSpec: QuickSpec {
                 }
             }
 
+            context("authorization list") {
+                let authority = TestHandler.address1
+                let other = TestHandler.address2
+                let delegateBytes: [UInt8] = Array(1 ... 20)
+                let delegate = H160(from: delegateBytes)
+                let marker: [UInt8] = [0xEF, 0x01, 0x00] + delegateBytes
+                let otherMarker: [UInt8] = [0xEF, 0x01, 0x00] + other.BYTES
+                let fromPrague = HardFork.allCases.drop(while: { $0 != .Prague })
+
+                func expectNoEffect(_ list: [Authorization], on fork: HardFork) {
+                    let backend = MockBackend()
+                    backend.accounts[authority] = .default
+                    var gas = Gas(limit: 100)
+                    _ = gas.recordCost(cost: 20)
+                    gas.recordRefund(refund: 5)
+                    let state = MemoryState(metadata: .init(gasometer: gas, hardFork: fork), backend: backend)
+                    state.metadata.accessAddress(other)
+                    let before = state.metadata
+                    let detail = "fork \(fork), entries \(list)"
+
+                    Executor(state: state).authorizedAccounts(list)
+
+                    expect(state.metadata).to(equal(before), description: detail)
+                    expect(state.accounts).to(beEmpty(), description: detail)
+                    expect(backend.basicRequests + backend.existsRequests + backend.codeRequests).to(beEmpty(), description: detail)
+                    expect(backend.hasCodeRequests + backend.codeHashRequests).to(beEmpty(), description: detail)
+                    expect(backend.storageRequests).to(equal(0), description: detail)
+                    expect(backend.coinbaseRequests).to(equal(0), description: detail)
+                }
+
+                it("ignores valid authorizations before Prague without reading the backend") {
+                    let forks = HardFork.allCases.prefix(while: { $0 != .Prague })
+                    expect(forks.last).to(equal(.Cancun))
+                    for fork in forks {
+                        expectNoEffect([.init(authority: authority, address: delegate, nonce: 0, isValid: true)], on: fork)
+                    }
+                }
+
+                it("skips invalid authorizations and the maximum nonce before reading or warming the authority") {
+                    expect(fromPrague.first).to(equal(.Prague))
+                    for fork in fromPrague {
+                        expectNoEffect([], on: fork)
+                        expectNoEffect([.init(authority: authority, address: delegate, nonce: 0, isValid: false)], on: fork)
+                        expectNoEffect([.init(authority: authority, address: delegate, nonce: .max, isValid: true)], on: fork)
+                    }
+                }
+
+                it("keeps a rejected account untouched and includes its authority in the final warm set") {
+                    let cases: [(code: [UInt8], nonce: UInt64, basicReads: [H160])] = [
+                        ([0x60, 0x01], 5, []),
+                        ([0xEF, 0x02, 0x00] + delegateBytes, 5, []),
+                        (Array(marker.dropLast()), 5, []),
+                        (marker + [0], 5, []),
+                        ([], 4, [authority]),
+                        ([], 6, [authority]),
+                    ]
+                    for fork in fromPrague {
+                        for item in cases {
+                            let detail = "fork \(fork), code \(item.code), nonce \(item.nonce)"
+                            let backend = MockBackend()
+                            backend.accounts[authority] = .init(balance: .ZERO, nonce: 5)
+                            backend.codes[authority] = item.code
+                            let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
+                            let gas = state.metadata.gasometer
+
+                            Executor(state: state).authorizedAccounts([.init(authority: authority, address: delegate,
+                                                                             nonce: item.nonce, isValid: true)])
+
+                            expect(state.metadata.accessed?.addresses).to(equal(Set([authority])), description: detail)
+                            expect(state.metadata.accessed?.authority).to(beEmpty(), description: detail)
+                            expect(state.metadata.gasometer).to(equal(gas), description: detail)
+                            expect(state.accounts).to(beEmpty(), description: detail)
+                            expect(backend.codeRequests).to(equal([authority]), description: detail)
+                            expect(backend.basicRequests).to(equal(item.basicReads), description: detail)
+                            expect(backend.existsRequests).to(beEmpty(), description: detail)
+                            expect(backend.hasCodeRequests).to(beEmpty(), description: detail)
+                            expect(backend.codeHashRequests).to(beEmpty(), description: detail)
+                        }
+                    }
+                }
+
+                let cases: [(name: String, account: BasicAccount?, nextNonce: UInt64, refund: Int64)] = [
+                    ("absent", nil, 1, 0),
+                    ("present and empty", .default, 1, 12500),
+                    ("funded", .init(balance: U256(from: 23), nonce: 5), 6, 12500),
+                    ("at the last admissible nonce", .init(balance: .ZERO, nonce: UInt64.max - 1), .max, 12500),
+                ]
+                for item in cases {
+                    it("delegates an authority that is \(item.name) and refunds \(item.refund) gas") {
+                        for fork in fromPrague {
+                            let backend = MockBackend()
+                            backend.accounts[authority] = item.account
+                            backend.codes[delegate] = [0x60, 0x2A]
+                            let accounts = backend.accounts
+                            let codes = backend.codes
+                            let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
+                            let executor = Executor(state: state)
+                            executor.authorizedAccounts([.init(authority: authority, address: delegate,
+                                                               nonce: item.account?.nonce ?? 0, isValid: true)])
+
+                            let expected = BasicAccount(balance: item.account?.balance ?? .ZERO, nonce: item.nextNonce)
+                            expect(state.accounts[authority]?.basic).to(equal(expected), description: "fork \(fork)")
+                            expect(state.code(address: authority)).to(equal(marker), description: "fork \(fork)")
+                            expect(state.metadata.accessed?.addresses).to(equal(Set([authority])), description: "fork \(fork)")
+                            expect(state.metadata.accessed?.authority).to(equal([authority: delegate]), description: "fork \(fork)")
+                            expect(state.metadata.gasometer.refunded).to(equal(item.refund), description: "fork \(fork)")
+                            expect(state.metadata.gasometer.remaining).to(equal(100), description: "fork \(fork)")
+                            expect(backend.existsRequests).to(equal([authority]), description: "fork \(fork)")
+                            expect(backend.codeRequests).to(equal([authority]), description: "fork \(fork)")
+                            // Nonce validation and the first write can each read the authority's basic account.
+                            expect(Set(backend.basicRequests)).to(equal(Set([authority])), description: "fork \(fork)")
+                            expect(backend.basicRequests.count).to(beLessThanOrEqualTo(2), description: "fork \(fork)")
+                            expect(backend.hasCodeRequests).to(beEmpty(), description: "fork \(fork)")
+                            expect(backend.codeHashRequests).to(beEmpty(), description: "fork \(fork)")
+                            expect(backend.accounts).to(equal(accounts), description: "fork \(fork)")
+                            expect(backend.codes).to(equal(codes), description: "fork \(fork)")
+
+                            expect(executor.authorityCode(codeAddress: authority)).to(equal([0x60, 0x2A]), description: "fork \(fork)")
+                            expect(backend.codeRequests).to(equal([authority, delegate]), description: "fork \(fork)")
+                        }
+                    }
+                }
+
+                it("accepts the authority itself and a precompile address as delegation targets") {
+                    let precompile = H160(from: [UInt8](repeating: 0, count: 19) + [1])
+                    for fork in fromPrague {
+                        for (role, target) in [("self", authority), ("precompile 0x01", precompile)] {
+                            let detail = "fork \(fork), target \(role)"
+                            let state = MemoryState(gasLimit: 100, backend: MockBackend(), hardFork: fork)
+
+                            Executor(state: state).authorizedAccounts([.init(authority: authority, address: target, nonce: 0, isValid: true)])
+
+                            expect(state.code(address: authority)).to(equal([0xEF, 0x01, 0x00] + target.BYTES), description: detail)
+                            expect(state.basic(address: authority).nonce).to(equal(1), description: detail)
+                            expect(state.metadata.accessed?.authority).to(equal([authority: target]), description: detail)
+                            expect(state.metadata.accessed?.addresses).to(equal(Set([authority])), description: detail)
+                        }
+                    }
+                }
+
+                it("replaces an existing delegation with or without a cached target and clears it for the zero address") {
+                    for fork in fromPrague {
+                        for cached in [false, true] {
+                            let detail = "fork \(fork), cached target \(cached)"
+                            let backend = MockBackend()
+                            backend.codes[authority] = otherMarker
+                            let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
+                            let executor = Executor(state: state)
+                            if cached {
+                                expect(state.getAuthorityTarget(authority: authority)).to(equal(other), description: detail)
+                            }
+
+                            executor.authorizedAccounts([.init(authority: authority, address: delegate, nonce: 0, isValid: true)])
+
+                            expect(state.metadata.accessed?.authority).to(equal([authority: delegate]), description: detail)
+                            expect(state.code(address: authority)).to(equal(marker), description: detail)
+                            expect(state.accounts[authority]?.basic.nonce).to(equal(1), description: detail)
+                            expect(state.metadata.gasometer.refunded).to(equal(12500), description: detail)
+
+                            executor.authorizedAccounts([.init(authority: authority, address: .ZERO, nonce: 1, isValid: true)])
+
+                            expect(state.metadata.accessed?.authority).to(beEmpty(), description: detail)
+                            expect(state.accounts[authority]?.code).to(equal([]), description: detail)
+                            expect(executor.authorityCode(codeAddress: authority)).to(equal([]), description: detail)
+                            expect(state.accounts[authority]?.basic.nonce).to(equal(2), description: detail)
+                            expect(state.metadata.gasometer.refunded).to(equal(25000), description: detail)
+                            expect(backend.codeRequests).to(equal([authority]), description: detail)
+                        }
+                    }
+                }
+
+                it("uses the nonce and account existence resulting from the preceding authorization") {
+                    let repeats: [(nonce: UInt64, target: H160, code: [UInt8], nextNonce: UInt64, refund: Int64)] = [
+                        (0, delegate, marker, 1, 0),
+                        (1, other, otherMarker, 2, 12500),
+                    ]
+                    for fork in fromPrague {
+                        for item in repeats {
+                            let detail = "fork \(fork), repeated nonce \(item.nonce)"
+                            let backend = MockBackend()
+                            let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
+                            Executor(state: state).authorizedAccounts([
+                                .init(authority: authority, address: delegate, nonce: 0, isValid: true),
+                                .init(authority: authority, address: other, nonce: item.nonce, isValid: true),
+                            ])
+
+                            expect(state.metadata.accessed?.authority).to(equal([authority: item.target]), description: detail)
+                            expect(state.code(address: authority)).to(equal(item.code), description: detail)
+                            expect(state.accounts[authority]?.basic.nonce).to(equal(item.nextNonce), description: detail)
+                            expect(state.metadata.gasometer.refunded).to(equal(item.refund), description: detail)
+                            expect(backend.existsRequests).to(equal([authority]), description: detail)
+                            expect(backend.codeRequests).to(equal([authority]), description: detail)
+                        }
+                    }
+                }
+
+                it("adds the refunds of distinct existing authorities and continues past rejected entries") {
+                    for fork in fromPrague {
+                        let backend = MockBackend()
+                        backend.accounts[authority] = .default
+                        backend.accounts[other] = .init(balance: .ZERO, nonce: 5)
+                        let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
+                        state.metadata.accessAddress(delegate)
+                        backend.onCodeRead = { [weak state] address in
+                            expect(state?.metadata.accessed?.addresses).to(equal(Set([delegate])),
+                                                                           description: "fork \(fork), reading \(address)")
+                        }
+                        Executor(state: state).authorizedAccounts([
+                            .init(authority: authority, address: delegate, nonce: 0, isValid: true),
+                            .init(authority: other, address: delegate, nonce: 5, isValid: false),
+                            .init(authority: other, address: delegate, nonce: .max, isValid: true),
+                            .init(authority: backend.sender, address: delegate, nonce: 10, isValid: true),
+                            .init(authority: other, address: delegate, nonce: 4, isValid: true),
+                            .init(authority: other, address: delegate, nonce: 5, isValid: true),
+                        ])
+
+                        expect(state.metadata.gasometer.refunded).to(equal(25000), description: "fork \(fork)")
+                        expect(state.metadata.gasometer.remaining).to(equal(100), description: "fork \(fork)")
+                        expect(state.metadata.accessed?.addresses).to(equal(Set([delegate, authority, backend.sender, other])), description: "fork \(fork)")
+                        expect(state.metadata.accessed?.authority).to(equal([authority: delegate, other: delegate]), description: "fork \(fork)")
+                        expect(state.accounts[authority]?.basic.nonce).to(equal(1), description: "fork \(fork)")
+                        expect(state.accounts[other]?.basic.nonce).to(equal(6), description: "fork \(fork)")
+                        expect(backend.existsRequests).to(equal([authority, other]), description: "fork \(fork)")
+                    }
+                }
+
+                it("creates an authority on clearing and refunds each subsequent authorization in the same list") {
+                    for fork in fromPrague {
+                        let state = MemoryState(gasLimit: 100, backend: MockBackend(), hardFork: fork)
+                        let executor = Executor(state: state)
+                        let detail = "fork \(fork)"
+                        executor.authorizedAccounts([.init(authority: authority, address: .ZERO, nonce: 0, isValid: true)])
+
+                        expect(state.exists(address: authority)).to(beTrue(), description: detail)
+                        expect(state.accounts[authority]?.code).to(equal([]), description: detail)
+                        expect(state.basic(address: authority).nonce).to(equal(1), description: detail)
+                        expect(state.metadata.accessed?.authority).to(beEmpty(), description: detail)
+                        expect(state.metadata.gasometer.refunded).to(equal(0), description: detail)
+
+                        executor.authorizedAccounts([
+                            .init(authority: authority, address: delegate, nonce: 1, isValid: true),
+                            .init(authority: authority, address: other, nonce: 2, isValid: true),
+                        ])
+
+                        expect(state.code(address: authority)).to(equal(otherMarker), description: detail)
+                        expect(state.basic(address: authority).nonce).to(equal(3), description: detail)
+                        expect(state.metadata.accessed?.authority).to(equal([authority: other]), description: detail)
+                        expect(state.metadata.gasometer.refunded).to(equal(25000), description: detail)
+                    }
+                }
+            }
+
             context("access journal") {
                 let a = TestHandler.address1
                 let b = TestHandler.address2
