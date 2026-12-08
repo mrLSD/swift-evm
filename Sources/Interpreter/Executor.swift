@@ -74,6 +74,71 @@ public final class Executor {
         }
     }
 
+    /// Applies an EIP-7702 authorization list to the root state before the first call frame, from Prague onward.
+    /// Entries are processed in order. Each accepted entry sets or clears the delegation and increments the
+    /// authority's nonce, so later entries for the same authority see the updated code and nonce.
+    /// An entry rejected for its code or account nonce still warms the authority for transaction execution.
+    func authorizedAccounts(_ authorizationList: [Authorization]) {
+        guard hardFork.isPrague() else {
+            return
+        }
+
+        var refundedAccounts = 0
+        var warmAuthority: [H160] = []
+        warmAuthority.reserveCapacity(authorizationList.count)
+        for authorization in authorizationList {
+            // Steps 1 and 3: the caller checked the chain ID (zero or the current chain) and recovered the
+            // authority from the signature. A failed check skips this entry without warming an address.
+            guard authorization.isValid else {
+                continue
+            }
+
+            // Step 2: the authorized nonce must leave room for the increment in step 9.
+            guard authorization.nonce < UInt64.max else {
+                continue
+            }
+
+            let authority = authorization.authority
+            // Step 4: include the authority in the EIP-2929 warm set even if step 5 or 6 rejects the entry.
+            warmAuthority.append(authority)
+
+            // Step 5: only empty code or an existing delegation designation (0xef0100 + 20 bytes) is eligible.
+            let code = state.code(address: authority)
+            guard code.isEmpty || Authorization.isDelegated(code: code) else {
+                continue
+            }
+
+            // Step 6: match the authority's current nonce, including increments from earlier entries.
+            guard state.basic(address: authority).nonce == authorization.nonce else {
+                continue
+            }
+
+            // Step 7: each existing authority earns PER_EMPTY_ACCOUNT_COST minus PER_AUTH_BASE_COST.
+            // Check before setCode can create the account. An existing empty account also earns the refund.
+            if state.exists(address: authority) {
+                refundedAccounts += 1
+            }
+
+            // Step 8: the zero target clears the code. Every other target installs 0xef0100 + its address.
+            let delegationClearing = authorization.address == .ZERO
+            state.setCode(address: authority, code: delegationClearing ? [] : authorization.delegationCode())
+
+            // Step 9: both setting and clearing consume the nonce. Steps 2 and 6 rule out overflow.
+            _ = state.incNonce(address: authority)
+
+            // Keep the cached target consistent with the accepted designation before processing the next entry.
+            if delegationClearing {
+                state.metadata.removeAuthority(authority)
+            } else {
+                state.metadata.addAuthority(authority: authority, address: authorization.address)
+            }
+        }
+
+        // Merge all step 4 addresses into the transaction journal, including those from rejected entries.
+        state.metadata.accessAddresses(warmAuthority)
+        state.metadata.recordAuthorityRefund(refundedAccounts: refundedAccounts)
+    }
+
     /// Returns the code for a top-level call, resolving one delegation level from Prague onward.
     /// The delegate is warmed in the current substate; its code is returned without following further delegations.
     ///

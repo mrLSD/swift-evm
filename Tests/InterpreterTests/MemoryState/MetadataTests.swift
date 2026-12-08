@@ -136,6 +136,27 @@ final class MemoryStateMetadataSpec: QuickSpec {
                 }
             }
 
+            context("recordAuthorityRefund") {
+                it("adds the refund for each qualifying entry without changing the execution budget") {
+                    let cases: [(count: Int, credit: Int64)] = [(0, 0), (1, 12500), (3, 37500)]
+                    for initial: Int64 in [-50, 50] {
+                        for item in cases {
+                            var gas = Gas(limit: 1000)
+                            _ = gas.recordCost(cost: 400)
+                            gas.recordRefund(refund: initial)
+                            var metadata = MemoryState.Metadata(gasometer: gas, hardFork: .Prague)
+                            let detail = "initial refund \(initial), qualifying entries \(item.count)"
+
+                            metadata.recordAuthorityRefund(refundedAccounts: item.count)
+
+                            expect(metadata.gasometer.refunded).to(equal(initial + item.credit), description: detail)
+                            expect(metadata.gasometer.remaining).to(equal(600), description: detail)
+                            expect(metadata.gasometer.limit).to(equal(1000), description: detail)
+                        }
+                    }
+                }
+            }
+
             context("calcGasLimitAndRecord") {
                 it("reserves the smaller of the target and the remaining gas and charges it") {
                     let cases: [(remaining: UInt64, targetGas: UInt64, reserved: UInt64, left: UInt64)] = [
@@ -242,6 +263,28 @@ final class MemoryStateMetadataSpec: QuickSpec {
                     metadata.accessAddresses(&iterator)
 
                     expect(metadata.accessedData()?.addresses).to(contain([addr1, addr2]))
+                }
+
+                it("reads a sequence of addresses only when the fork has an access journal") {
+                    let beforeBerlin = HardFork.allCases.prefix(while: { $0 != .Berlin })
+                    for fork in HardFork.allCases {
+                        var reads: [H160] = []
+                        let addresses = [addr2, addr2].lazy.map { address in
+                            reads.append(address)
+                            return address
+                        }
+                        var metadata = MemoryState.Metadata(gasometer: Gas(limit: 1000), hardFork: fork)
+                        metadata.accessAddress(addr1)
+                        metadata.accessAddresses(addresses)
+
+                        if beforeBerlin.contains(fork) {
+                            expect(reads).to(beEmpty(), description: "fork \(fork)")
+                            expect(metadata.accessedData()).to(beNil(), description: "fork \(fork)")
+                        } else {
+                            expect(reads).to(equal([addr2, addr2]), description: "fork \(fork)")
+                            expect(metadata.accessedData()?.addresses).to(equal(Set([addr1, addr2])), description: "fork \(fork)")
+                        }
+                    }
                 }
             }
 

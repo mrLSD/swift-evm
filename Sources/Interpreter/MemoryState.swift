@@ -129,6 +129,15 @@ public class MemoryState {
             return gasLimit
         }
 
+        /// Credits the EIP-7702 refund for accepted entries whose authority already existed.
+        /// Each such entry refunds the difference between the upfront charge and the authorization's base cost.
+        /// This adds to the transaction refund counter without changing the gas available for execution.
+        /// The credit fits in `Int64`: each entry refunds at most half its upfront charge against the `UInt64` gas limit.
+        mutating func recordAuthorityRefund(refundedAccounts: Int) {
+            let refundPerAccount = GasConstant.GAS_PER_EMPTY_ACCOUNT_COST - GasConstant.GAS_PER_AUTH_BASE_COST
+            gasometer.recordRefund(refund: Int64(refundedAccounts) * Int64(refundPerAccount))
+        }
+
         /// Creates child metadata with a fresh gasometer on the parent's hard fork. The first child of the
         /// root has depth zero, and each subsequent level increments the depth. A static parent always produces
         /// a static child.
@@ -152,6 +161,11 @@ public class MemoryState {
         /// Mark a single address as accessed, if access lists are enabled.
         public mutating func accessAddress(_ address: H160) {
             accessed?.setAccessAddress(address)
+        }
+
+        /// Merges the sequence into the frame's warm set. Before Berlin the sequence is left unread.
+        mutating func accessAddresses<S: Sequence>(_ addresses: S) where S.Element == H160 {
+            accessed?.accessAddresses(addresses)
         }
 
         /// Mark multiple addresses as accessed, if access lists are enabled.
