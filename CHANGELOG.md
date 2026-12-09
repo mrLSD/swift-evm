@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-09
+
+The executor gains an internal helper for applying EIP-7702 authorization lists to transaction state from Prague onward. The public API is unchanged. The helper uses the existing `Authorization` type and is not yet called by a transaction entry point.
+
+### Added
+- **Authorization processing.** `Executor.authorizedAccounts(_:)` processes entries in list order before the first call frame. It relies on the caller to validate the chain ID and recover the signer. Entries marked invalid or carrying nonce `UInt64.max` are skipped before any account read or warming. Other entries contribute their authority address to the warm set even if their code or nonce later disqualifies them. These addresses are merged into the journal after the list is processed. Before Prague the helper returns immediately ([#143]).
+- **Delegation and refunds.** An entry is accepted when the authority has empty code or a valid delegation designation and its current nonce matches. A nonzero target installs the designation, and a zero target clears it. Both update the cached target and increment the nonce, so later entries see the new state. Each accepted entry credits 12,500 gas to the refund counter if the authority existed immediately before the write, including a present empty account. Creating an absent authority earns no refund for that entry. The helper leaves the execution gas budget unchanged ([#143]).
+
+### Changed
+- **Swift conditions and tooling.** Interpreter, primitive and test code now uses explicit Boolean operators and separate binding checks. SwiftFormat disables `andOperator`, `nestedIf` and `repeatedGuard`. The lint job uses SwiftParser to reject comma-separated conditions in tracked Swift files, including tests and package manifests. Test-only changes now select lint. The README documents the formatter settings and local condition check, and corrects the one-GiB Keccak instructions to use the release test bundle built by CI ([#144]).
+
+### Tests
+- **Authorization lists.** Tests cover the Prague boundary, malformed designations, rejected entries and their warm-set effects, nonce limits, and setting, replacing and clearing delegation. Cases with self-delegation, precompile targets and repeated authorities verify the resulting code, nonce and cached target. Refund tests distinguish absent and existing empty accounts, including an authority created by an earlier entry in the same list ([#143]).
+- **Metadata accounting.** Tests check that authorization credits accumulate against positive and negative refund balances while preserving the gas limit and remaining gas. Bulk address warming preserves existing entries and leaves a lazy input sequence unread before Berlin ([#143]).
+
 ## [0.8.4] - 2026-12-07
 
 The `Interpreter` module adds a public type for EIP-2930 access-list entries. Existing clients can upgrade without source changes. The executor also gains an internal helper for recording initial transaction warmth.
@@ -1042,7 +1057,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 
 
 <!-- Versions -->
-[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.5...HEAD
+[0.8.5]: https://github.com/mrLSD/swift-evm/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/mrLSD/swift-evm/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/mrLSD/swift-evm/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/mrLSD/swift-evm/compare/v0.8.1...v0.8.2
@@ -1108,6 +1124,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 [0.1.0]: https://github.com/mrLSD/swift-evm/releases/tag/v0.1.0
 
 <!-- PRs -->
+[#144]: https://github.com/mrLSD/swift-evm/pull/144
+[#143]: https://github.com/mrLSD/swift-evm/pull/143
 [#141]: https://github.com/mrLSD/swift-evm/pull/141
 [#139]: https://github.com/mrLSD/swift-evm/pull/139
 [#137]: https://github.com/mrLSD/swift-evm/pull/137
