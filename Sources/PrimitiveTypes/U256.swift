@@ -75,14 +75,14 @@ public extension U256 {
     /// On 64-bit systems always succeeds when the upper three limbs are zero.
     @inlinable @inline(__always)
     var getUInt: UInt? {
-        guard l1 == 0, h0 == 0, h1 == 0 else { return nil }
+        guard l1 == 0 && h0 == 0 && h1 == 0 else { return nil }
         return UInt(exactly: l0)
     }
 
     /// Get `Int` value from `U256` (or `nil` if value does not fit).
     @inlinable @inline(__always)
     var getInt: Int? {
-        guard l1 == 0, h0 == 0, h1 == 0 else { return nil }
+        guard l1 == 0 && h0 == 0 && h1 == 0 else { return nil }
         return Int(exactly: l0)
     }
 

@@ -59,13 +59,13 @@ jobs:
             kat=false
             while IFS= read -r -d '' path; do
               case "$path" in
+                .swiftlint.yml|.swiftformat|.github/ci/check-swift-conditions.swift) lint=true ;;
                 README.md|CHANGELOG.md|TODO.md|LICENSE|docs/*|.github/logo*.png|.coderabbit.yaml|.spi.yml|.gitignore) ;;
-                .swiftlint.yml) lint=true ;;
-                Tests/InterpreterTests/*|Tests/PrimitiveTypesTests/*) build=true ;;
+                Tests/InterpreterTests/*|Tests/PrimitiveTypesTests/*) build=true; lint=true ;;
                 Sources/Interpreter/*) build=true; linux=true; lint=true ;;
                 .github/ci/consumer/*) linux=true; lint=true ;;
                 .codecov.yml) build=true; crypto_tests=true ;;
-                Tests/EVMCryptoTests/*) build=true; crypto_tests=true; kat=true ;;
+                Tests/EVMCryptoTests/*) build=true; lint=true; crypto_tests=true; kat=true ;;
                 *) build=true; linux=true; lint=true; crypto_tests=true; kat=true; break ;;
               esac
             done < "$RUNNER_TEMP/paths"
@@ -79,11 +79,19 @@ jobs:
     if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    container: swift:6.2.4-noble@sha256:27e5cc21c07d96c69772d5ac5051c96fbb5c0ea4732ffcc598f173d8a29e4670
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Lint
+      - name: Check Swift conditions
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          resources=$(swift -print-target-info | sed -n 's/^ *"runtimeResourcePath": "\(.*\)"/\1/p')
+          host="${resources:?Cannot locate Swift toolchain resources}/host"
+          git ls-files -z -- '*.swift' | xargs -0 swift -I "$host" -L "$host" -lSwiftParser -lSwiftSyntax \
+            .github/ci/check-swift-conditions.swift
+      - name: SwiftLint
         uses: docker://ghcr.io/realm/swiftlint@sha256:f47e083201e47a136cda5ae847595bfe00226c444ca226fa74fa5dc648a9b057 # 0.65.1
         with:
           args: lint --strict --no-cache

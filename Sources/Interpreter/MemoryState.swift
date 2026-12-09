@@ -336,10 +336,10 @@ public class MemoryState {
 
     /// Get known storage value by address and key. This function is used to retrieve the value of a storage slot by its address and key.
     public func knownStorage(address: H160, key: H256) -> H256? {
-        if let accountStorage = storages[address], let value = accountStorage[key] {
+        if let value = storages[address]?[key] {
             return value
         }
-        if let account = accounts[address], account.reset {
+        if accounts[address]?.reset == true {
             return H256.ZERO
         }
         return parent?.knownStorage(address: address, key: key)
@@ -347,7 +347,7 @@ public class MemoryState {
 
     /// A reset in any enclosing state makes the transaction's original storage zero.
     private func knownOriginalStorage(_ address: H160) -> H256? {
-        if let account = accounts[address], account.reset {
+        if accounts[address]?.reset == true {
             return H256.ZERO
         }
         return parent?.knownOriginalStorage(address)
@@ -659,7 +659,7 @@ public class MemoryState {
 
     /// Retrieve transient storage value recursively from current or parent states.
     public func knownTStorage(address: H160, key: H256) -> H256? {
-        if let accountTStorage = tstorages[address], let value = accountTStorage[key] {
+        if let value = tstorages[address]?[key] {
             return value
         }
         return parent?.knownTStorage(address: address, key: key)
@@ -713,8 +713,10 @@ public class MemoryState {
             }
 
             if let target = currentState.metadata.accessed?.getAuthorityTarget(authority) {
-                if let visibleCode, Authorization.getDelegatedAddress(visibleCode) != target {
-                    return nil
+                if let visibleCode {
+                    if Authorization.getDelegatedAddress(visibleCode) != target {
+                        return nil
+                    }
                 }
 
                 return target

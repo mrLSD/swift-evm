@@ -397,11 +397,12 @@ enum SystemInstructions {
             return
         }
 
+        guard let dataOffset = rawDataOffset.getInt else {
+            m.machineStatus = .Exit(.Error(.OutOfOffset))
+            return
+        }
         // Subtract only after bounding the offset, avoiding overflow in offset + size.
-        guard let dataOffset = rawDataOffset.getInt,
-              dataOffset <= m.returnData.buffer.count,
-              size <= m.returnData.buffer.count - dataOffset
-        else {
+        guard dataOffset <= m.returnData.buffer.count && size <= m.returnData.buffer.count - dataOffset else {
             m.machineStatus = .Exit(.Error(.OutOfOffset))
             return
         }

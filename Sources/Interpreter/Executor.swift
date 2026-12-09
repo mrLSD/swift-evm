@@ -172,9 +172,11 @@ public final class Executor {
         state.enter(gasLimit: gasLimit, isStatic: false)
         state.touch(address: context.targetAddress)
 
-        if let depth = state.metadata.depth, depth > Self.callStackLimit {
-            state.exitRevert()
-            return .Exit((.Error(.CallTooDeep), []))
+        if let depth = state.metadata.depth {
+            if depth > Self.callStackLimit {
+                state.exitRevert()
+                return .Exit((.Error(.CallTooDeep), []))
+            }
         }
         if case .failure(let error) = state.transfer(transfer: transfer) {
             state.exitRevert()

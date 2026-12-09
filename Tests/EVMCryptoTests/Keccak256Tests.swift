@@ -140,7 +140,7 @@ final class Keccak256OneGiBSpec: QuickSpec {
             it("matches ExtremelyLongMsgKAT_256 for one GiB") {
                 let recipe = KeccakKAT.extremelyLong("ExtremelyLongMsgKAT_256")
                 // Validate the official recipe before allocating the one-GiB buffer.
-                guard recipe.repetitions == 16_777_216, recipe.text.count == 64 else {
+                guard recipe.repetitions == 16_777_216 && recipe.text.count == 64 else {
                     fail("ExtremelyLongMsgKAT_256 requires 16777216 repetitions of 64 bytes.")
                     return
                 }

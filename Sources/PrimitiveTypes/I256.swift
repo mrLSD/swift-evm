@@ -122,7 +122,7 @@ public struct I256: BigUInt {
     func div(rhs: Self) -> Self {
         // MIN_VALUE / 1 == MIN_VALUE; MIN_VALUE / -1 also returns MIN_VALUE per Yellow Paper (EVM overflow semantics)
         // We don't check sign of rhs, because both 1 and -1 have the same bytes representation.
-        if self == Self.minValue, rhs.l0 == 1, rhs.l1 == 0, rhs.h0 == 0, rhs.h1 == 0 {
+        if self == Self.minValue && rhs.l0 == 1 && rhs.l1 == 0 && rhs.h0 == 0 && rhs.h1 == 0 {
             return Self.minValue
         }
 

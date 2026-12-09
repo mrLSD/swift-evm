@@ -16,7 +16,7 @@ final class HexEncodingSpec: QuickSpec {
 
                     for byte in UInt8(0) ... 127 {
                         let char = String(UnicodeScalar(byte))
-                        if !(48 ... 57).contains(byte), !(65 ... 70).contains(byte), !(97 ... 102).contains(byte) {
+                        if !(48 ... 57).contains(byte) && !(65 ... 70).contains(byte) && !(97 ... 102).contains(byte) {
                             expect(hexDecodeByte(char + "0")).to(beNil(), description: "ASCII \(byte)")
                             expect(hexDecodeByte("0" + char)).to(beNil(), description: "ASCII \(byte)")
                         }

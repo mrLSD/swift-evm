@@ -85,7 +85,7 @@ struct Stack {
     @inline(__always)
     func peek(indexFromTop: Int) -> Result<U256, Machine.ExitError> {
         // Ensure the index is non-negative and within the bounds of the Stack data array
-        guard indexFromTop >= 0, indexFromTop < self.data.count else {
+        guard indexFromTop >= 0 && indexFromTop < self.data.count else {
             return .failure(.StackUnderflow)
         }
         // Calculate the actual index in the array
@@ -133,7 +133,7 @@ struct Stack {
     /// - Returns: A `Result` indicating success (`Void`) or failure (`ExitError`).
     @inline(__always)
     mutating func set(indexFromTop: Int, value: U256) -> Result<Void, Machine.ExitError> {
-        if self.data.count > indexFromTop, indexFromTop >= 0 {
+        if self.data.count > indexFromTop && indexFromTop >= 0 {
             let index = self.data.count - indexFromTop - 1
             self.data[index] = value
             return .success(())
