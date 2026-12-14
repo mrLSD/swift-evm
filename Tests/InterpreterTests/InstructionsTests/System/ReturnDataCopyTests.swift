@@ -298,7 +298,7 @@ final class InstructionReturnDataCopySpec: QuickSpec {
             it("is allowed in a static call") {
                 let handler = StaticHandler()
                 let m = Machine(data: [], code: [Opcode.RETURNDATACOPY.rawValue], gasLimit: 9, memoryLimit: 32,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Byzantium)
+                                context: TestMachine.defaultContext(), handler: handler, hardFork: .Byzantium)
                 m.returnData = Machine.ReturnData(buffer: [0xab], length: 0, offset: 0)
                 Self.pushArguments(m, size: U256(from: 1))
                 expect(handler.isStatic()).to(beTrue())
@@ -317,7 +317,7 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                 for initialized in [false, true] {
                     let memory = FailingAllocationMemory(limit: .max)
                     let m = Machine(data: [], code: [Opcode.RETURNDATACOPY.rawValue], gasLimit: 12, memory: memory,
-                                    context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague)
+                                    context: TestMachine.defaultContext(), handler: TestHandler(), hardFork: .Prague)
                     if initialized { expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue()) }
                     memory.failAllocations = true
                     m.returnData = Machine.ReturnData(buffer: [0xab], length: 0, offset: 0)

@@ -41,8 +41,6 @@ public final class Machine {
     var returnData: ReturnData
     /// EVM execution context
     var context: Context
-    /// Storage slot access history used to price SLOAD and SSTORE from Berlin onward.
-    var state: ExecutionState
 
     #if TRACING
     /// Tracing data
@@ -52,7 +50,7 @@ public final class Machine {
     /// Current Machine status
     var machineStatus: MachineStatus = .NotStarted
 
-    /// Host interface for this frame. Account access pricing uses the address warmth reported by the handler.
+    /// Host interface for this frame. The handler tracks address and storage slot warmth for EIP-2929 pricing.
     let handler: InterpreterHandler
 
     /// Machine return data
@@ -370,12 +368,11 @@ public final class Machine {
     ///   - gasLimit: Maximum amount of gas available to this frame.
     ///   - memory: The memory instance to retain for this frame.
     ///   - context: The caller, target address, and value of this call.
-    ///   - state: Tracks persistent storage slot accesses for SLOAD and SSTORE.
-    ///   - handler: Provides host data, tracks account address warmth, and runs the pre-execution hook.
+    ///   - handler: Provides host data, tracks address and storage slot warmth, and runs the pre-execution hook.
     ///   - hardFork: The revision that selects the opcode and gas rules for this frame.
     init(
         data: [UInt8], code: [UInt8], gasLimit: UInt64, memory: Memory,
-        context: Context, state: ExecutionState, handler: InterpreterHandler, hardFork: HardFork
+        context: Context, handler: InterpreterHandler, hardFork: HardFork
     ) {
         self.data = data
         self.code = code
@@ -384,7 +381,6 @@ public final class Machine {
         self.context = context
         self.returnData = ReturnData(buffer: [], length: 0, offset: 0)
         self.handler = handler
-        self.state = state
         self.gas = Gas(limit: gasLimit)
         self.hardFork = hardFork
         #if TRACING
@@ -404,16 +400,15 @@ public final class Machine {
     ///   - gasLimit: Maximum amount of gas available for this execution.
     ///   - memoryLimit: Maximum number of bytes this frame's memory may grow to.
     ///   - context: Execution context, such as caller/target addresses and call value.
-    ///   - state: Tracks storage slot accesses for SLOAD and SSTORE.
-    ///   - handler: Provides host data, tracks account address warmth, and runs the pre-execution hook.
+    ///   - handler: Provides host data, tracks address and storage slot warmth, and runs the pre-execution hook.
     ///   - hardFork: Hard fork ruleset that gates opcode semantics and feature availability.
     convenience init(
         data: [UInt8], code: [UInt8], gasLimit: UInt64, memoryLimit: Int,
-        context: Context, state: ExecutionState, handler: InterpreterHandler, hardFork: HardFork
+        context: Context, handler: InterpreterHandler, hardFork: HardFork
     ) {
         self.init(
             data: data, code: code, gasLimit: gasLimit, memory: Memory(limit: memoryLimit),
-            context: context, state: state, handler: handler, hardFork: hardFork
+            context: context, handler: handler, hardFork: hardFork
         )
     }
 

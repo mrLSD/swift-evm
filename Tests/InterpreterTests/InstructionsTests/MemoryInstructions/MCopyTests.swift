@@ -208,7 +208,7 @@ final class MCopySpec: QuickSpec {
             it("is allowed in a static call and consumes only three operands on a full stack") {
                 let handler = StaticHandler()
                 let m = Machine(data: [], code: [Opcode.MCOPY.rawValue], gasLimit: 12, memoryLimit: 64,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Cancun)
+                                context: TestMachine.defaultContext(), handler: handler, hardFork: .Cancun)
                 expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                 expect(m.memory.set(offset: 0, value: [0xab], size: 1)).to(beSuccess())
                 for _ in 0 ..< m.stack.limit - 3 { expect(m.stack.push(value: U256(from: 99))).to(beSuccess()) }
@@ -229,7 +229,7 @@ final class MCopySpec: QuickSpec {
                 for initialized in [false, true] {
                     let memory = FailingAllocationMemory(limit: .max)
                     let m = Machine(data: [], code: [Opcode.MCOPY.rawValue], gasLimit: 12, memory: memory,
-                                    context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: .Prague)
+                                    context: TestMachine.defaultContext(), handler: TestHandler(), hardFork: .Prague)
                     if initialized {
                         expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                         expect(memory.set(offset: 0, value: [0xab], size: 1)).to(beSuccess())

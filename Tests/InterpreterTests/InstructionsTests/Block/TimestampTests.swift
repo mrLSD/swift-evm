@@ -138,7 +138,7 @@ final class InstructionTimestampSpec: QuickSpec {
                 let handler = StaticHandler()
                 handler.blockTimestampValue = U256(from: 1_900_000_789)
                 let m = Machine(data: [], code: [Opcode.TIMESTAMP.rawValue], gasLimit: 2, memoryLimit: 0,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Byzantium)
+                                context: TestMachine.defaultContext(), handler: handler, hardFork: .Byzantium)
                 expect(handler.isStatic()).to(beTrue())
 
                 m.evalLoop()

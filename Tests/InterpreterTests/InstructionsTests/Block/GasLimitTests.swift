@@ -137,7 +137,7 @@ final class InstructionGasLimitSpec: QuickSpec {
                 let handler = StaticHandler()
                 handler.blockGasLimitValue = U256(from: 60_000_000)
                 let m = Machine(data: [], code: [Opcode.GASLIMIT.rawValue], gasLimit: 2, memoryLimit: 0,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Byzantium)
+                                context: TestMachine.defaultContext(), handler: handler, hardFork: .Byzantium)
                 expect(handler.isStatic()).to(beTrue())
 
                 m.evalLoop()

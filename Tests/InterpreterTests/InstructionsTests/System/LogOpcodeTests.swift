@@ -170,7 +170,7 @@ final class InstructionLogSpec: QuickSpec {
                         let opcode = Opcode(rawValue: 0xa0 + UInt8(n))!
                         for size: UInt64 in [0, 1] {
                             let handler = StaticHandler()
-                            let m = Machine(data: [], code: [opcode.rawValue], gasLimit: 3000, memoryLimit: .max, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
+                            let m = Machine(data: [], code: [opcode.rawValue], gasLimit: 3000, memoryLimit: .max, context: TestMachine.defaultContext(), handler: handler, hardFork: .Prague)
                             Self.pushArguments(m, offset: .ZERO, size: U256(from: size), n: n)
                             let original = m.stack.data
 
@@ -209,7 +209,7 @@ final class InstructionLogSpec: QuickSpec {
                             let state = MemoryState(gasLimit: base, backend: MockBackend(), hardFork: hardFork)
                             let executor = Executor(state: state)
                             let m = Machine(data: [], code: [opcode.rawValue], gasLimit: base, memoryLimit: 0,
-                                            context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: hardFork)
+                                            context: TestMachine.defaultContext(), handler: executor, hardFork: hardFork)
                             Self.pushArguments(m, offset: .ZERO, size: .ZERO, n: n)
 
                             m.evalLoop()
@@ -271,7 +271,7 @@ final class InstructionLogSpec: QuickSpec {
                 for initialized in [false, true] {
                     let memory = FailingAllocationMemory(limit: .max)
                     let handler = TestHandler()
-                    let m = Machine(data: [], code: [Opcode.LOG0.rawValue], gasLimit: 1000, memory: memory, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
+                    let m = Machine(data: [], code: [Opcode.LOG0.rawValue], gasLimit: 1000, memory: memory, context: TestMachine.defaultContext(), handler: handler, hardFork: .Prague)
                     if initialized {
                         expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                         expect(memory.set(offset: 0, value: [0xab], size: 1)).to(beSuccess())
@@ -358,7 +358,7 @@ final class InstructionLogSpec: QuickSpec {
                     state.enter(gasLimit: 2000, isStatic: false)
                     let code: [UInt8] = [Opcode.LOG1.rawValue, Opcode.PUSH1.rawValue, 0, Opcode.PUSH1.rawValue, 0, ending.rawValue]
                     let m = Machine(data: [], code: code, gasLimit: 2000, memoryLimit: 0,
-                                    context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Berlin)
+                                    context: TestMachine.defaultContext(), handler: executor, hardFork: .Berlin)
                     Self.pushArguments(m, offset: .ZERO, size: .ZERO, n: 1)
 
                     m.evalLoop()
@@ -391,7 +391,7 @@ final class InstructionLogSpec: QuickSpec {
                 state.enter(gasLimit: 3000, isStatic: false)
                 state.enter(gasLimit: 2000, isStatic: false)
                 let m = Machine(data: [], code: [Opcode.LOG4.rawValue], gasLimit: 2000, memoryLimit: 0,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Berlin)
+                                context: TestMachine.defaultContext(), handler: executor, hardFork: .Berlin)
                 Self.pushArguments(m, offset: .ZERO, size: .ZERO, n: 4)
 
                 m.evalLoop()
@@ -411,7 +411,7 @@ final class InstructionLogSpec: QuickSpec {
                 state.enter(gasLimit: 3000, isStatic: true)
                 state.enter(gasLimit: 2000, isStatic: false)
                 let m = Machine(data: [], code: [Opcode.LOG0.rawValue], gasLimit: 2000, memoryLimit: 0,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Berlin)
+                                context: TestMachine.defaultContext(), handler: executor, hardFork: .Berlin)
                 Self.pushArguments(m, offset: .MAX, size: .ZERO, n: 0)
 
                 m.evalLoop()

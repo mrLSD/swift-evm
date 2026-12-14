@@ -16,9 +16,12 @@ enum SystemInstructions {
         let address = m.context.targetAddress
         var isCold = false
         if m.hardFork.isBerlin() {
-            isCold = m.state.isCold(address: address, index: index)
-            m.state.warm(address: address, index: index, isCold: isCold)
+            isCold = m.handler.isCold(address: address, index: index)
+            if isCold {
+                m.handler.warmTarget(address: address, index: index)
+            }
         }
+
         if !m.gasRecordCost(cost: GasCost.sloadCost(hardFork: m.hardFork, isCold: isCold)) {
             return
         }
@@ -48,8 +51,10 @@ enum SystemInstructions {
         let address = m.context.targetAddress
         var isCold = false
         if m.hardFork.isBerlin() {
-            isCold = m.state.isCold(address: address, index: index)
-            m.state.warm(address: address, index: index, isCold: isCold)
+            isCold = m.handler.isCold(address: address, index: index)
+            if isCold {
+                m.handler.warmTarget(address: address, index: index)
+            }
         }
         let original = m.hardFork.isIstanbul() ? m.handler.originalStorage(address: address, index: index) : .ZERO
         let current = m.handler.storage(address: address, index: index)
@@ -171,6 +176,7 @@ enum SystemInstructions {
                 m.handler.warmTarget(address: address)
             }
         }
+
         if !m.gasRecordCost(cost: GasCost.extCodeHashCost(hardFork: m.hardFork, isCold: isCold)) {
             return
         }

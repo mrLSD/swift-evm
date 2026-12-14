@@ -244,7 +244,7 @@ final class InstructionExtCodeSizeSpec: QuickSpec {
                     let handler = StaticHandler()
                     handler.codes[address] = [0xef, 0x01, 0x00] + TestHandler.address2.BYTES
                     handler.codes[TestHandler.address2] = [UInt8](repeating: 0x00, count: 64)
-                    let m = Machine(data: [], code: [Opcode.EXTCODESIZE.rawValue], gasLimit: 2600, memoryLimit: 0, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: fork)
+                    let m = Machine(data: [], code: [Opcode.EXTCODESIZE.rawValue], gasLimit: 2600, memoryLimit: 0, context: TestMachine.defaultContext(), handler: handler, hardFork: fork)
                     expect(handler.isStatic()).to(beTrue())
                     expect(m.stack.push(value: word)).to(beSuccess())
 

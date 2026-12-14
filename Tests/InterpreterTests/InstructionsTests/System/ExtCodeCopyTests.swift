@@ -381,7 +381,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                 let indicator: [UInt8] = [0xef, 0x01, 0x00] + TestHandler.address2.BYTES
                 handler.codes[address] = indicator
                 handler.codes[TestHandler.address2] = [0xaa, 0xbb]
-                let m = Machine(data: [], code: [Opcode.EXTCODECOPY.rawValue], gasLimit: 2606, memoryLimit: .max, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
+                let m = Machine(data: [], code: [Opcode.EXTCODECOPY.rawValue], gasLimit: 2606, memoryLimit: .max, context: TestMachine.defaultContext(), handler: handler, hardFork: .Prague)
                 expect(handler.isStatic()).to(beTrue())
                 Self.pushExtCodeArguments(m, size: U256(from: 25))
 
@@ -399,7 +399,7 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                 for initialized in [false, true] {
                     let memory = FailingAllocationMemory(limit: .max)
                     let handler = TestHandler()
-                    let m = Machine(data: [], code: [Opcode.EXTCODECOPY.rawValue], gasLimit: 3000, memory: memory, context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Prague)
+                    let m = Machine(data: [], code: [Opcode.EXTCODECOPY.rawValue], gasLimit: 3000, memory: memory, context: TestMachine.defaultContext(), handler: handler, hardFork: .Prague)
                     if initialized {
                         expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                     }

@@ -221,6 +221,8 @@ final class ExecutorSpec: QuickSpec {
                 }
 
                 it("reserves the available gas, transfers value and leaves the prepared machine unstarted") {
+                    let beforeBerlin = HardFork.allCases.prefix(while: { $0 != .Berlin })
+                    expect(beforeBerlin.last).to(equal(.Istanbul))
                     for fork in HardFork.allCases {
                         let backend = MockBackend()
                         let source = BasicAccount(balance: U256(from: 10), nonce: 5)
@@ -280,7 +282,8 @@ final class ExecutorSpec: QuickSpec {
                         expect(machine.pc).to(equal(0))
                         expect(machine.stack.data).to(beEmpty())
                         expect(machine.gas).to(equal(Gas(limit: 79000)))
-                        expect(machine.state.accessedStorage).to(beEmpty())
+                        expect(state.metadata.accessed?.storage ?? []).to(beEmpty())
+                        expect(machine.handler.isCold(address: address, index: .MAX)).to(equal(beforeBerlin.contains(fork)), description: "fork \(fork)")
                         expect(state.metadata.gasometer).to(equal(Gas(limit: 79000)))
                         expect(state.metadata.depth).to(equal(0))
                         expect(state.metadata.isStatic).to(beFalse())
@@ -469,7 +472,6 @@ final class ExecutorSpec: QuickSpec {
                         expect(state.basic(address: caller).balance).to(equal(U256(from: 10)))
                         expect(state.basic(address: address).balance).to(equal(U256(from: 3)))
 
-                        var previousState: ExecutionState?
                         for _ in 0 ..< 2 {
                             var frame: Executor.TaggedRuntime?
                             weak var probe: Runtime?
@@ -486,12 +488,8 @@ final class ExecutorSpec: QuickSpec {
                             probe = frame?.inner
                             expect(probe).toNot(beNil())
 
-                            let currentState = frame?.inner.machine.state
-                            expect(currentState === previousState).to(beFalse())
-                            expect(currentState?.isCold(address: caller, index: .MAX)).to(beTrue())
-
-                            currentState?.warm(address: caller, index: .MAX)
-                            previousState = currentState
+                            expect(executor.isCold(address: caller, index: .MAX)).to(beTrue(), description: "fork \(fork)")
+                            executor.warmTarget(address: caller, index: .MAX)
                             frame = nil
 
                             expect(probe).to(beNil())
@@ -765,7 +763,7 @@ final class ExecutorSpec: QuickSpec {
                         let executor = Executor(state: state)
                         executor.warmAddressesAndStorage(caller: caller, address: target, accessList: [.init(address: listed, storageKeys: [])])
                         let m = Machine(data: [], code: [UInt8](repeating: Opcode.BALANCE.rawValue, count: 4), gasLimit: 3000, memoryLimit: 0,
-                                        context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: fork)
+                                        context: TestMachine.defaultContext(), handler: executor, hardFork: fork)
                         let steps: [(address: H160, remaining: UInt64)] = [(caller, 2900), (target, 2800), (listed, 2700), (unlisted, 100)]
 
                         for step in steps {
@@ -802,8 +800,8 @@ final class ExecutorSpec: QuickSpec {
                 let other = TestHandler.address2
                 let delegateBytes: [UInt8] = Array(1 ... 20)
                 let delegate = H160(from: delegateBytes)
-                let marker: [UInt8] = [0xEF, 0x01, 0x00] + delegateBytes
-                let otherMarker: [UInt8] = [0xEF, 0x01, 0x00] + other.BYTES
+                let marker: [UInt8] = [0xef, 0x01, 0x00] + delegateBytes
+                let otherMarker: [UInt8] = [0xef, 0x01, 0x00] + other.BYTES
                 let fromPrague = HardFork.allCases.drop(while: { $0 != .Prague })
 
                 func expectNoEffect(_ list: [Authorization], on fork: HardFork) {
@@ -847,7 +845,7 @@ final class ExecutorSpec: QuickSpec {
                 it("keeps a rejected account untouched and includes its authority in the final warm set") {
                     let cases: [(code: [UInt8], nonce: UInt64, basicReads: [H160])] = [
                         ([0x60, 0x01], 5, []),
-                        ([0xEF, 0x02, 0x00] + delegateBytes, 5, []),
+                        ([0xef, 0x02, 0x00] + delegateBytes, 5, []),
                         (Array(marker.dropLast()), 5, []),
                         (marker + [0], 5, []),
                         ([], 4, [authority]),
@@ -880,7 +878,9 @@ final class ExecutorSpec: QuickSpec {
 
                 let cases: [(name: String, account: BasicAccount?, nextNonce: UInt64, refund: Int64)] = [
                     ("absent", nil, 1, 0),
-                    ("present and empty", .default, 1, 12500),
+                    ("present and empty", .default, 1, 0),
+                    ("funded with zero nonce", .init(balance: U256(from: 1), nonce: 0), 1, 12500),
+                    ("nonempty by nonce alone", .init(balance: .ZERO, nonce: 1), 2, 12500),
                     ("funded", .init(balance: U256(from: 23), nonce: 5), 6, 12500),
                     ("at the last admissible nonce", .init(balance: .ZERO, nonce: UInt64.max - 1), .max, 12500),
                 ]
@@ -889,7 +889,7 @@ final class ExecutorSpec: QuickSpec {
                         for fork in fromPrague {
                             let backend = MockBackend()
                             backend.accounts[authority] = item.account
-                            backend.codes[delegate] = [0x60, 0x2A]
+                            backend.codes[delegate] = [0x60, 0x2a]
                             let accounts = backend.accounts
                             let codes = backend.codes
                             let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
@@ -904,18 +904,99 @@ final class ExecutorSpec: QuickSpec {
                             expect(state.metadata.accessed?.authority).to(equal([authority: delegate]), description: "fork \(fork)")
                             expect(state.metadata.gasometer.refunded).to(equal(item.refund), description: "fork \(fork)")
                             expect(state.metadata.gasometer.remaining).to(equal(100), description: "fork \(fork)")
-                            expect(backend.existsRequests).to(equal([authority]), description: "fork \(fork)")
+                            expect(backend.existsRequests).to(beEmpty(), description: "fork \(fork)")
                             expect(backend.codeRequests).to(equal([authority]), description: "fork \(fork)")
-                            // Nonce validation and the first write can each read the authority's basic account.
-                            expect(Set(backend.basicRequests)).to(equal(Set([authority])), description: "fork \(fork)")
-                            expect(backend.basicRequests.count).to(beLessThanOrEqualTo(2), description: "fork \(fork)")
+                            // Step 8 reuses the balance and nonce read for the nonce check in step 6.
+                            expect(backend.basicRequests).to(equal([authority]), description: "fork \(fork)")
                             expect(backend.hasCodeRequests).to(beEmpty(), description: "fork \(fork)")
                             expect(backend.codeHashRequests).to(beEmpty(), description: "fork \(fork)")
                             expect(backend.accounts).to(equal(accounts), description: "fork \(fork)")
                             expect(backend.codes).to(equal(codes), description: "fork \(fork)")
 
-                            expect(executor.authorityCode(codeAddress: authority)).to(equal([0x60, 0x2A]), description: "fork \(fork)")
+                            expect(executor.authorityCode(codeAddress: authority)).to(equal([0x60, 0x2a]), description: "fork \(fork)")
                             expect(backend.codeRequests).to(equal([authority, delegate]), description: "fork \(fork)")
+                        }
+                    }
+                }
+
+                it("clears a touched empty authority without refunding it") {
+                    for fork in fromPrague {
+                        let backend = MockBackend()
+                        let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
+                        state.touch(address: authority)
+                        backend.basicRequests = []
+                        Executor(state: state).authorizedAccounts([.init(authority: authority, address: .ZERO, nonce: 0, isValid: true)])
+
+                        expect(state.metadata.gasometer.refunded).to(equal(0), description: "fork \(fork)")
+                        expect(state.accounts[authority]?.code).to(equal([]), description: "fork \(fork)")
+                        expect(state.accounts[authority]?.basic.nonce).to(equal(1), description: "fork \(fork)")
+                        expect(state.metadata.accessed?.addresses).to(equal(Set([authority])), description: "fork \(fork)")
+                        expect(state.metadata.accessed?.authority).to(beEmpty(), description: "fork \(fork)")
+                        expect(backend.basicRequests).to(beEmpty(), description: "fork \(fork)")
+                        expect(backend.existsRequests).to(beEmpty(), description: "fork \(fork)")
+                    }
+                }
+
+                it("uses the authority's own code before clearing, including a local override") {
+                    // Balance and nonce are zero. Only the visible designation qualifies for a refund.
+                    let cases: [(stored: [UInt8], local: [UInt8]?, refund: Int64)] = [
+                        (marker, nil, 12500),
+                        (marker, [], 0),
+                        ([], marker, 12500),
+                        ([], nil, 0),
+                    ]
+
+                    for fork in fromPrague {
+                        for item in cases {
+                            let detail = "fork \(fork), stored \(item.stored), local \(String(describing: item.local))"
+                            let backend = MockBackend()
+                            backend.codes[authority] = item.stored
+                            // Storage is outside the EIP-161 emptiness test.
+                            backend.storages[authority] = [.ZERO: .MAX]
+                            var gas = Gas(limit: 100)
+                            gas.recordRefund(refund: 7)
+                            let state = MemoryState(metadata: .init(gasometer: gas, hardFork: fork), backend: backend)
+                            if let code = item.local {
+                                state.setCode(address: authority, code: code)
+                            }
+
+                            Executor(state: state).authorizedAccounts([.init(authority: authority, address: .ZERO, nonce: 0, isValid: true)])
+
+                            expect(state.metadata.gasometer.refunded).to(equal(7 + item.refund), description: detail)
+                            expect(state.metadata.gasometer.remaining).to(equal(100), description: detail)
+                            expect(state.accounts[authority]?.code).to(equal([]), description: detail)
+                            expect(state.accounts[authority]?.basic.nonce).to(equal(1), description: detail)
+                            expect(state.metadata.accessed?.authority).to(beEmpty(), description: detail)
+                            expect(backend.basicRequests).to(equal([authority]), description: detail)
+                            expect(backend.codeRequests).to(equal(item.local == nil ? [authority] : []), description: detail)
+                            expect(backend.existsRequests + backend.hasCodeRequests + backend.codeHashRequests).to(beEmpty(), description: detail)
+                            expect(backend.storageRequests).to(equal(0), description: detail)
+                        }
+                    }
+                }
+
+                it("uses the journal balance when it changes the authority's emptiness") {
+                    let cases: [(stored: U256, local: U256, refund: Int64)] = [
+                        (U256(from: 1), .ZERO, 0),
+                        (.ZERO, U256(from: 1), 12500),
+                    ]
+                    for fork in fromPrague {
+                        for item in cases {
+                            let detail = "fork \(fork), stored \(item.stored), local \(item.local)"
+                            let backend = MockBackend()
+                            backend.accounts[authority] = .init(balance: item.stored, nonce: 0)
+
+                            let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
+                            state.resetBalance(address: authority)
+                            state.deposit(address: authority, value: item.local)
+
+                            Executor(state: state).authorizedAccounts([.init(authority: authority, address: delegate, nonce: 0, isValid: true)])
+
+                            expect(state.metadata.gasometer.refunded).to(equal(item.refund), description: detail)
+                            expect(state.accounts[authority]?.basic).to(equal(.init(balance: item.local, nonce: 1)), description: detail)
+                            expect(state.accounts[authority]?.code).to(equal(marker), description: detail)
+                            expect(backend.basicRequests).to(equal([authority]), description: detail)
+                            expect(backend.existsRequests).to(beEmpty(), description: detail)
                         }
                     }
                 }
@@ -929,10 +1010,11 @@ final class ExecutorSpec: QuickSpec {
 
                             Executor(state: state).authorizedAccounts([.init(authority: authority, address: target, nonce: 0, isValid: true)])
 
-                            expect(state.code(address: authority)).to(equal([0xEF, 0x01, 0x00] + target.BYTES), description: detail)
+                            expect(state.code(address: authority)).to(equal([0xef, 0x01, 0x00] + target.BYTES), description: detail)
                             expect(state.basic(address: authority).nonce).to(equal(1), description: detail)
                             expect(state.metadata.accessed?.authority).to(equal([authority: target]), description: detail)
                             expect(state.metadata.accessed?.addresses).to(equal(Set([authority])), description: detail)
+                            expect(state.metadata.gasometer.refunded).to(equal(0), description: detail)
                         }
                     }
                 }
@@ -964,11 +1046,14 @@ final class ExecutorSpec: QuickSpec {
                             expect(state.accounts[authority]?.basic.nonce).to(equal(2), description: detail)
                             expect(state.metadata.gasometer.refunded).to(equal(25000), description: detail)
                             expect(backend.codeRequests).to(equal([authority]), description: detail)
+                            expect(backend.basicRequests).to(equal([authority]), description: detail)
+                            expect(backend.existsRequests).to(beEmpty(), description: detail)
+                            expect(backend.hasCodeRequests + backend.codeHashRequests).to(beEmpty(), description: detail)
                         }
                     }
                 }
 
-                it("uses the nonce and account existence resulting from the preceding authorization") {
+                it("uses the nonce and code resulting from the preceding authorization") {
                     let repeats: [(nonce: UInt64, target: H160, code: [UInt8], nextNonce: UInt64, refund: Int64)] = [
                         (0, delegate, marker, 1, 0),
                         (1, other, otherMarker, 2, 12500),
@@ -987,16 +1072,19 @@ final class ExecutorSpec: QuickSpec {
                             expect(state.code(address: authority)).to(equal(item.code), description: detail)
                             expect(state.accounts[authority]?.basic.nonce).to(equal(item.nextNonce), description: detail)
                             expect(state.metadata.gasometer.refunded).to(equal(item.refund), description: detail)
-                            expect(backend.existsRequests).to(equal([authority]), description: detail)
+                            expect(backend.existsRequests).to(beEmpty(), description: detail)
                             expect(backend.codeRequests).to(equal([authority]), description: detail)
+                            expect(backend.basicRequests).to(equal([authority]), description: detail)
                         }
                     }
                 }
 
-                it("adds the refunds of distinct existing authorities and continues past rejected entries") {
+                it("refunds only nonempty authorities in a list with empty and rejected entries") {
+                    let empty = H160(from: [UInt8](repeating: 0x44, count: 20))
                     for fork in fromPrague {
                         let backend = MockBackend()
-                        backend.accounts[authority] = .default
+                        backend.accounts[authority] = .init(balance: U256(from: 1), nonce: 0)
+                        backend.accounts[empty] = .default
                         backend.accounts[other] = .init(balance: .ZERO, nonce: 5)
                         let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
                         state.metadata.accessAddress(delegate)
@@ -1008,6 +1096,7 @@ final class ExecutorSpec: QuickSpec {
                             .init(authority: authority, address: delegate, nonce: 0, isValid: true),
                             .init(authority: other, address: delegate, nonce: 5, isValid: false),
                             .init(authority: other, address: delegate, nonce: .max, isValid: true),
+                            .init(authority: empty, address: delegate, nonce: 0, isValid: true),
                             .init(authority: backend.sender, address: delegate, nonce: 10, isValid: true),
                             .init(authority: other, address: delegate, nonce: 4, isValid: true),
                             .init(authority: other, address: delegate, nonce: 5, isValid: true),
@@ -1015,17 +1104,22 @@ final class ExecutorSpec: QuickSpec {
 
                         expect(state.metadata.gasometer.refunded).to(equal(25000), description: "fork \(fork)")
                         expect(state.metadata.gasometer.remaining).to(equal(100), description: "fork \(fork)")
-                        expect(state.metadata.accessed?.addresses).to(equal(Set([delegate, authority, backend.sender, other])), description: "fork \(fork)")
-                        expect(state.metadata.accessed?.authority).to(equal([authority: delegate, other: delegate]), description: "fork \(fork)")
+                        let warmed = Set([delegate, authority, empty, backend.sender, other])
+                        let targets = [authority: delegate, empty: delegate, other: delegate]
+
+                        expect(state.metadata.accessed?.addresses).to(equal(warmed), description: "fork \(fork)")
+                        expect(state.metadata.accessed?.authority).to(equal(targets), description: "fork \(fork)")
                         expect(state.accounts[authority]?.basic.nonce).to(equal(1), description: "fork \(fork)")
+                        expect(state.accounts[empty]?.basic.nonce).to(equal(1), description: "fork \(fork)")
                         expect(state.accounts[other]?.basic.nonce).to(equal(6), description: "fork \(fork)")
-                        expect(backend.existsRequests).to(equal([authority, other]), description: "fork \(fork)")
+                        expect(backend.existsRequests).to(beEmpty(), description: "fork \(fork)")
                     }
                 }
 
                 it("creates an authority on clearing and refunds each subsequent authorization in the same list") {
                     for fork in fromPrague {
-                        let state = MemoryState(gasLimit: 100, backend: MockBackend(), hardFork: fork)
+                        let backend = MockBackend()
+                        let state = MemoryState(gasLimit: 100, backend: backend, hardFork: fork)
                         let executor = Executor(state: state)
                         let detail = "fork \(fork)"
                         executor.authorizedAccounts([.init(authority: authority, address: .ZERO, nonce: 0, isValid: true)])
@@ -1045,6 +1139,8 @@ final class ExecutorSpec: QuickSpec {
                         expect(state.basic(address: authority).nonce).to(equal(3), description: detail)
                         expect(state.metadata.accessed?.authority).to(equal([authority: other]), description: detail)
                         expect(state.metadata.gasometer.refunded).to(equal(25000), description: detail)
+                        expect(backend.basicRequests).to(equal([authority]), description: detail)
+                        expect(backend.existsRequests).to(beEmpty(), description: detail)
                     }
                 }
             }
@@ -1053,12 +1149,12 @@ final class ExecutorSpec: QuickSpec {
                 let a = TestHandler.address1
                 let b = TestHandler.address2
 
-                func machine(_ executor: Executor, code: [UInt8], gas: UInt64) -> Machine {
-                    Machine(data: [], code: code, gasLimit: gas, memoryLimit: 0, context: TestMachine.defaultContext(),
-                            state: ExecutionState(), handler: executor, hardFork: executor.hardFork)
+                func machine(_ executor: Executor, code: [UInt8], gas: UInt64, context: Machine.Context = TestMachine.defaultContext()) -> Machine {
+                    Machine(data: [], code: code, gasLimit: gas, memoryLimit: 0, context: context,
+                            handler: executor, hardFork: executor.hardFork)
                 }
 
-                it("keeps every address cold before Berlin") {
+                it("keeps addresses and storage slots cold before Berlin") {
                     let forks = HardFork.allCases.prefix(while: { $0 != .Berlin })
                     expect(forks.last).to(equal(.Istanbul))
                     for fork in forks {
@@ -1067,6 +1163,8 @@ final class ExecutorSpec: QuickSpec {
                         expect(executor.isCold(address: a)).to(beTrue(), description: "fork \(fork)")
                         executor.warmTarget(address: a)
                         expect(executor.isCold(address: a)).to(beTrue(), description: "fork \(fork)")
+                        executor.warmTarget(address: a, index: .MAX)
+                        expect(executor.isCold(address: a, index: .MAX)).to(beTrue(), description: "fork \(fork)")
                         expect(state.metadata.accessed).to(beNil(), description: "fork \(fork)")
                     }
                 }
@@ -1121,6 +1219,76 @@ final class ExecutorSpec: QuickSpec {
                             expect(state.metadata.accessed?.addresses).to(equal(exit.commits ? Set([a, b]) : Set([a])), description: detail)
                         }
                     }
+
+                    it("inherits parent warmth and restores the expected slots after child \(exit.name) from Berlin") {
+                        let parent = MemoryState.Storage(address: a, index: .MAX)
+                        let child = MemoryState.Storage(address: b, index: .MAX)
+                        let forks = HardFork.allCases.drop(while: { $0 != .Berlin })
+                        expect(forks.first).to(equal(.Berlin))
+
+                        for fork in forks {
+                            let detail = "fork \(fork)"
+                            let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                            let executor = Executor(state: state)
+                            expect(executor.isCold(address: a, index: .MAX)).to(beTrue(), description: detail)
+
+                            executor.warmTarget(address: a, index: .MAX)
+                            state.enter(gasLimit: 0, isStatic: true)
+
+                            expect(executor.isCold(address: a, index: .MAX)).to(beFalse(), description: detail)
+                            expect(executor.isCold(address: b, index: .MAX)).to(beTrue(), description: detail)
+                            executor.warmTarget(address: b, index: .MAX)
+                            expect(state.metadata.accessed?.storage).to(equal(Set([child])), description: detail)
+                            expect(state.parent?.metadata.accessed?.storage).to(equal(Set([parent])), description: detail)
+
+                            state.enter(gasLimit: 0, isStatic: true)
+                            expect(executor.isCold(address: a, index: .MAX)).to(beFalse(), description: detail)
+                            expect(executor.isCold(address: b, index: .MAX)).to(beFalse(), description: detail)
+
+                            state.exitRevert()
+
+                            exit.apply(state)
+                            expect(executor.isCold(address: a, index: .MAX)).to(beFalse(), description: detail)
+                            expect(executor.isCold(address: b, index: .MAX)).to(equal(!exit.commits), description: detail)
+                            expect(state.metadata.accessed?.storage).to(equal(exit.commits ? Set([parent, child]) : Set([parent])), description: detail)
+                            expect(state.metadata.accessed?.addresses).to(beEmpty(), description: detail)
+                        }
+                    }
+                }
+
+                it("charges SLOAD 100 for a listed slot and 2100 for its unlisted neighbor on first use") {
+                    let key = H256(from: U256(from: 7))
+                    let adjacent = H256(from: U256(from: 8))
+                    let context = Machine.Context(targetAddress: a, callerAddress: b, callValue: .ZERO)
+                    let forks = HardFork.allCases.drop(while: { $0 != .Berlin })
+                    expect(forks.first).to(equal(.Berlin))
+
+                    for fork in forks {
+                        let detail = "fork \(fork)"
+                        let backend = MockBackend()
+                        backend.storages[a] = [key: .MAX]
+
+                        let state = MemoryState(gasLimit: 2200, backend: backend, hardFork: fork)
+                        let executor = Executor(state: state)
+                        executor.warmAddressesAndStorage(caller: b, address: a, accessList: [.init(address: a, storageKeys: [key])])
+                        state.enter(gasLimit: 2200, isStatic: true)
+                        let readPair = machine(executor, code: [Opcode.SLOAD.rawValue, Opcode.SLOAD.rawValue], gas: 2200, context: context)
+
+                        expect(readPair.stack.push(value: U256(from: key))).to(beSuccess(), description: detail)
+                        readPair.step()
+
+                        expect(readPair.gas.remaining).to(equal(2100), description: detail)
+                        expect(readPair.stack.data).to(equal([.MAX]), description: detail)
+                        expect(state.metadata.accessed?.storage).to(beEmpty(), description: detail)
+
+                        expect(readPair.stack.push(value: U256(from: adjacent))).to(beSuccess(), description: detail)
+                        readPair.evalLoop()
+
+                        expect(readPair.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                        expect(readPair.gas.remaining).to(equal(0), description: detail)
+                        expect(readPair.stack.data).to(equal([.MAX, .ZERO]), description: detail)
+                        expect(state.metadata.accessed?.storage).to(equal(Set([MemoryState.Storage(address: a, index: adjacent)])), description: detail)
+                    }
                 }
 
                 it("charges 2600 gas for the first BALANCE of 0x01 with an empty journal and 100 for the next") {
@@ -1134,6 +1302,7 @@ final class ExecutorSpec: QuickSpec {
                         backend.accounts[address] = BasicAccount(balance: balance, nonce: 0)
                         let state = MemoryState(gasLimit: 2700, backend: backend, hardFork: fork)
                         let m = machine(Executor(state: state), code: [Opcode.BALANCE.rawValue, Opcode.BALANCE.rawValue], gas: 2700)
+
                         expect(state.metadata.accessed?.addresses).to(beEmpty(), description: detail)
                         expect(m.stack.push(value: U256(from: 1))).to(beSuccess(), description: detail)
 
@@ -1153,6 +1322,32 @@ final class ExecutorSpec: QuickSpec {
                 }
 
                 for fork in [HardFork.Berlin, .Osaka] {
+                    it("charges SLOAD 2100 then 100 in a child and restores the cold price on revert on \(fork)") {
+                        let state = MemoryState(gasLimit: 2200, backend: MockBackend(), hardFork: fork)
+                        let executor = Executor(state: state)
+                        state.enter(gasLimit: 2200, isStatic: true)
+                        let reads = machine(executor, code: [Opcode.SLOAD.rawValue, Opcode.SLOAD.rawValue], gas: 2200)
+                        expect(reads.stack.push(value: .ZERO)).to(beSuccess())
+
+                        reads.step()
+                        expect(reads.gas.remaining).to(equal(100))
+
+                        reads.evalLoop()
+                        expect(reads.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                        expect(reads.gas.remaining).to(equal(0))
+                        expect(reads.stack.data).to(equal([.ZERO]))
+
+                        state.exitRevert()
+
+                        let retry = machine(executor, code: [Opcode.SLOAD.rawValue], gas: 2100)
+                        expect(retry.stack.push(value: .ZERO)).to(beSuccess())
+
+                        retry.evalLoop()
+                        expect(retry.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                        expect(retry.gas.remaining).to(equal(0))
+                        expect(retry.stack.data).to(equal([.ZERO]))
+                    }
+
                     it("charges the cold and warm EXTCODESIZE prices and restores the cold price after revert on \(fork)") {
                         let backend = MockBackend()
                         backend.codes = [a: [0x00], b: [0x60, 0x01]]
@@ -1170,7 +1365,9 @@ final class ExecutorSpec: QuickSpec {
                         func readColdB() {
                             let m = machine(executor, code: [Opcode.EXTCODESIZE.rawValue], gas: 2600)
                             expect(m.stack.push(value: U256(from: H256(from: b)))).to(beSuccess())
+
                             m.evalLoop()
+
                             expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                             expect(m.gas.remaining).to(equal(0))
                             expect(m.stack.data).to(equal([U256(from: 2)]))
@@ -1203,6 +1400,7 @@ final class ExecutorSpec: QuickSpec {
                         expect(m.stack.data).to(beEmpty())
                         expect(state.metadata.accessed?.addresses).to(beEmpty())
                         expect(state.parent?.metadata.accessed?.addresses).to(equal(Set([a])))
+
                         state.exitRevert()
                     }
                 }
@@ -1518,7 +1716,7 @@ final class ExecutorSpec: QuickSpec {
                     let cases: [(Opcode, [U256])] = [(.TLOAD, [word]), (.TSTORE, [.MAX, word])]
                     for (opcode, operands) in cases {
                         let m = Machine(data: [], code: [opcode.rawValue], gasLimit: 100, memoryLimit: 0,
-                                        context: context, state: ExecutionState(), handler: executor, hardFork: .Shanghai)
+                                        context: context, handler: executor, hardFork: .Shanghai)
                         for operand in operands {
                             expect(m.stack.push(value: operand)).to(beSuccess())
                         }
@@ -1540,7 +1738,7 @@ final class ExecutorSpec: QuickSpec {
                             let state = MemoryState(metadata: metadata, backend: MockBackend())
                             let executor = Executor(state: state)
                             let code: [UInt8] = [Opcode.PUSH1.rawValue, 42, Opcode.PUSH1.rawValue, 7, store.rawValue, Opcode.PUSH1.rawValue, 7, load.rawValue]
-                            let m = Machine(data: [], code: code, gasLimit: 100000, memoryLimit: 1024, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Cancun)
+                            let m = Machine(data: [], code: code, gasLimit: 100000, memoryLimit: 1024, context: TestMachine.defaultContext(), handler: executor, hardFork: .Cancun)
 
                             m.evalLoop()
 
@@ -1564,7 +1762,7 @@ final class ExecutorSpec: QuickSpec {
                     let executor = Executor(state: state)
                     let before = state.metadata
                     let code: [UInt8] = [Opcode.GASPRICE.rawValue, Opcode.CHAINID.rawValue, Opcode.COINBASE.rawValue]
-                    let m = Machine(data: [], code: code, gasLimit: 100, memoryLimit: 1024, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Istanbul)
+                    let m = Machine(data: [], code: code, gasLimit: 100, memoryLimit: 1024, context: TestMachine.defaultContext(), handler: executor, hardFork: .Istanbul)
                     expect(executor.beforeOpcodeExecution(machine: m, opcode: nil)).to(beNil())
 
                     m.evalLoop()

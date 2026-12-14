@@ -150,7 +150,7 @@ final class InstructionTLoadSpec: QuickSpec {
                     let handler = StaticHandler()
                     handler.tstorages[address] = [key: .MAX]
                     let m = Machine(data: [], code: [Opcode.TLOAD.rawValue], gasLimit: 100, memoryLimit: 0,
-                                    context: Self.context, state: ExecutionState(), handler: handler, hardFork: fork)
+                                    context: Self.context, handler: handler, hardFork: fork)
                     expect(m.stack.push(value: word)).to(beSuccess())
 
                     m.evalLoop()
@@ -169,10 +169,10 @@ final class InstructionTLoadSpec: QuickSpec {
                     handler.tstorages[address] = [key: word]
                     if warm {
                         handler.warmTarget(address: address)
-                        m.state.warm(address: address, index: key)
+                        handler.warmTarget(address: address, index: key)
                     }
                     let addresses = handler.accessedAddresses
-                    let storage = m.state.accessedStorage
+                    let storage = handler.accessedStorage
                     expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                     expect(m.memory.set(offset: 0, value: [0xab], size: 1)).to(beSuccess())
                     let memory = m.memory.get(offset: 0, size: 32)
@@ -188,7 +188,7 @@ final class InstructionTLoadSpec: QuickSpec {
                     expect(m.gas.refunded).to(equal(500))
                     expect(handler.tloadRequests.map(\.index)).to(equal([key, key]))
                     expect(handler.accessedAddresses).to(equal(addresses))
-                    expect(m.state.accessedStorage).to(equal(storage))
+                    expect(handler.accessedStorage).to(equal(storage))
                     expect(m.memory.get(offset: 0, size: 32)).to(equal(memory))
                     expect(m.gas.memoryGas).to(equal(memoryGas))
                 }
@@ -205,7 +205,7 @@ final class InstructionTLoadSpec: QuickSpec {
                     }
                     let tstorages = state.tstorages
                     let m = Machine(data: [], code: [Opcode.TLOAD.rawValue], gasLimit: 100, memoryLimit: 0,
-                                    context: Self.context, state: ExecutionState(), handler: handler, hardFork: .Cancun)
+                                    context: Self.context, handler: handler, hardFork: .Cancun)
                     expect(m.stack.push(value: word)).to(beSuccess())
 
                     m.evalLoop()

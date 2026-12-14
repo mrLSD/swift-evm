@@ -162,7 +162,7 @@ enum GasConstant {
     static let CALL_STIPEND: UInt64 = 2300
     /// Upfront gas cost per EIP-7702 authorization list entry.
     static let GAS_PER_EMPTY_ACCOUNT_COST: UInt64 = 25000
-    /// Base cost retained for an accepted authorization of an existing account.
+    /// Base cost retained for an accepted EIP-7702 authorization whose authority was nonempty.
     static let GAS_PER_AUTH_BASE_COST: UInt64 = 12500
     /// Base gas cost for KECCAK256 instruction.
     static let KECCAK256: UInt64 = 30

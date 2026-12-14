@@ -229,7 +229,7 @@ final class InstructionBlobHashSpec: QuickSpec {
                 let handler = StaticHandler()
                 handler.blobVersionedHashes = [.MAX]
                 let m = Machine(data: [], code: [Opcode.BLOBHASH.rawValue], gasLimit: 3, memoryLimit: 0,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Cancun)
+                                context: TestMachine.defaultContext(), handler: handler, hardFork: .Cancun)
                 expect(m.stack.push(value: .ZERO)).to(beSuccess())
                 expect(handler.isStatic()).to(beTrue())
 

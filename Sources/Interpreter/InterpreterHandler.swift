@@ -25,6 +25,17 @@ public protocol InterpreterHandler {
     ///
     /// - Parameter address: The account to mark as accessed.
     func warmTarget(address: H160)
+    /// Checks the EIP-2929 access status of a persistent storage slot without warming it.
+    /// From Berlin, SLOAD and SSTORE use the status of the address and key pair in this frame
+    /// and its ancestors. Warming the account alone leaves its storage slots cold.
+    ///
+    /// - Returns: `true` if the pair is absent from the current frame's journal and every ancestor's.
+    ///   Before Berlin every slot is cold and both opcodes use their fork's pricing without this status.
+    func isCold(address: H160, index: H256) -> Bool
+    /// Records a cold storage slot in the current frame before charging its access cost.
+    /// Children inherit the entry. Commit merges it into the parent, while revert or discard
+    /// drops additions made by the child. Before Berlin there is no journal to update.
+    func warmTarget(address: H160, index: H256)
     /// Get environmental account balance for given address.
     func balance(address: H160) -> U256
     /// Get the account's own code, including an EIP-7702 delegation indicator; empty for absent accounts.

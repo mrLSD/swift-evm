@@ -228,7 +228,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                     }
                     let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
                     let executor = Executor(state: state)
-                    let m = Machine(data: [], code: [Opcode.EXTCODEHASH.rawValue], gasLimit: 2600, memoryLimit: 0, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Prague)
+                    let m = Machine(data: [], code: [Opcode.EXTCODEHASH.rawValue], gasLimit: 2600, memoryLimit: 0, context: TestMachine.defaultContext(), handler: executor, hardFork: .Prague)
                     expect(m.stack.push(value: word)).to(beSuccess())
 
                     m.evalLoop()
@@ -250,7 +250,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                 let state = MemoryState(gasLimit: 0, backend: backend, hardFork: .Berlin)
                 let executor = Executor(state: state)
                 let code = [UInt8](repeating: Opcode.EXTCODEHASH.rawValue, count: 2)
-                let m = Machine(data: [], code: code, gasLimit: 2700, memoryLimit: 0, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Berlin)
+                let m = Machine(data: [], code: code, gasLimit: 2700, memoryLimit: 0, context: TestMachine.defaultContext(), handler: executor, hardFork: .Berlin)
                 let sender = U256(from: H256(from: backend.sender))
                 let expected = try! H256.fromString(hex: "4e4b4bb92618b6654d3c772ba45268ba364e65fb78ed2a6cd4898e1f3593bf21").get()
 
@@ -270,7 +270,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                 let state = MemoryState(gasLimit: 0, backend: backend, hardFork: .Berlin)
                 let executor = Executor(state: state)
                 let code = [UInt8](repeating: Opcode.EXTCODEHASH.rawValue, count: 4)
-                let m = Machine(data: [], code: code, gasLimit: 2900, memoryLimit: 0, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Berlin)
+                let m = Machine(data: [], code: code, gasLimit: 2900, memoryLimit: 0, context: TestMachine.defaultContext(), handler: executor, hardFork: .Berlin)
 
                 expect(m.stack.push(value: word)).to(beSuccess())
                 m.step()
@@ -306,7 +306,7 @@ final class InstructionExtCodeHashSpec: QuickSpec {
                 state.enter(gasLimit: 2600, isStatic: true)
 
                 let executor = Executor(state: state)
-                let m = Machine(data: [], code: [Opcode.EXTCODEHASH.rawValue], gasLimit: 2600, memoryLimit: 0, context: TestMachine.defaultContext(), state: ExecutionState(), handler: executor, hardFork: .Prague)
+                let m = Machine(data: [], code: [Opcode.EXTCODEHASH.rawValue], gasLimit: 2600, memoryLimit: 0, context: TestMachine.defaultContext(), handler: executor, hardFork: .Prague)
                 expect(m.stack.push(value: word)).to(beSuccess())
 
                 m.evalLoop()

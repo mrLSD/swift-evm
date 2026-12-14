@@ -4,19 +4,6 @@ import PrimitiveTypes
 import Quick
 
 final class InstructionSLoadSpec: QuickSpec {
-    class StateHandler: TestHandler {
-        let state: MemoryState
-
-        init(state: MemoryState) {
-            self.state = state
-        }
-
-        override func storage(address: H160, index: H256) -> H256 {
-            storageRequests.append((address, index))
-            return state.storage(address: address, index: index)
-        }
-    }
-
     private static var context: Machine.Context {
         Machine.Context(targetAddress: TestHandler.address1, callerAddress: TestHandler.address2, callValue: .ZERO)
     }
@@ -52,7 +39,7 @@ final class InstructionSLoadSpec: QuickSpec {
                                     let hashKey = H256(from: index)
                                     handler.storages[address] = [hashKey: H256(from: value)]
                                     if prewarmed {
-                                        m.state.warm(address: address, index: hashKey)
+                                        handler.accessedStorage.insert(MemoryState.Storage(address: address, index: hashKey))
                                     }
                                     expect(m.stack.push(value: U256(from: 77))).to(beSuccess())
                                     expect(m.stack.push(value: index)).to(beSuccess())
@@ -66,7 +53,10 @@ final class InstructionSLoadSpec: QuickSpec {
                                     expect(handler.storageRequests.map(\.address)).to(equal([address]), description: detail)
                                     expect(handler.storageRequests.map(\.index)).to(equal([hashKey]), description: detail)
                                     expect(handler.storages[address]?[hashKey]).to(equal(H256(from: value)), description: detail)
-                                    expect(m.state.accessedStorage.count).to(equal(prewarmed || cold == 2100 ? 1 : 0), description: detail)
+                                    let slot = MemoryState.Storage(address: address, index: hashKey)
+                                    expect(handler.isStorageColdRequests).to(equal(cold == 2100 ? [slot] : []), description: detail)
+                                    expect(handler.warmStorageRequests).to(equal(cold == 2100 && !prewarmed ? [slot] : []), description: detail)
+                                    expect(handler.accessedStorage.count).to(equal(prewarmed || cold == 2100 ? 1 : 0), description: detail)
                                     expect(handler.accessedAddresses).to(beEmpty())
                                 }
                             }
@@ -100,7 +90,7 @@ final class InstructionSLoadSpec: QuickSpec {
                         handler.storages[address] = [.ZERO: .MAX]
                         handler.storages[TestHandler.address2] = [key: .MAX]
                         let m = Machine(data: [], code: [Opcode.SLOAD.rawValue], gasLimit: cold, memoryLimit: 0,
-                                        context: Self.context, state: ExecutionState(), handler: handler, hardFork: fork)
+                                        context: Self.context, handler: handler, hardFork: fork)
                         expect(m.stack.push(value: word)).to(beSuccess())
                         m.evalLoop()
 
@@ -124,9 +114,11 @@ final class InstructionSLoadSpec: QuickSpec {
                         expect(m.machineStatus).to(equal(.Exit(.Error(.StackUnderflow))))
                         expect(m.stack.data).to(beEmpty())
                         expect(m.gas.remaining).to(equal(budget))
-                        expect(m.state.accessedStorage).to(beEmpty())
-                        expect((m.handler as! TestHandler).accessedAddresses).to(beEmpty())
-                        expect((m.handler as! TestHandler).storageRequests).to(beEmpty())
+                        let handler = m.handler as! TestHandler
+                        expect(handler.accessedStorage).to(beEmpty())
+                        expect(handler.isStorageColdRequests).to(beEmpty())
+                        expect(handler.accessedAddresses).to(beEmpty())
+                        expect(handler.storageRequests).to(beEmpty())
                     }
                 }
             }
@@ -138,7 +130,7 @@ final class InstructionSLoadSpec: QuickSpec {
                             for budget: UInt64 in [0, (prewarmed ? warm : cold) - 1] {
                                 let m = TestMachine.machine(opcode: .SLOAD, gasLimit: budget, context: Self.context, hardFork: fork)
                                 if prewarmed {
-                                    m.state.warm(address: address, index: key)
+                                    m.handler.warmTarget(address: address, index: key)
                                 }
                                 m.gas.recordRefund(refund: 10000)
                                 expect(m.stack.push(value: word)).to(beSuccess())
@@ -149,7 +141,7 @@ final class InstructionSLoadSpec: QuickSpec {
                                 expect(m.stack.data).to(equal([word]))
                                 expect(m.gas.remaining).to(equal(budget))
                                 expect(m.gas.refunded).to(equal(10000))
-                                expect(m.state.accessedStorage.count).to(equal(prewarmed || cold == 2100 ? 1 : 0))
+                                expect((m.handler as! TestHandler).accessedStorage.count).to(equal(prewarmed || cold == 2100 ? 1 : 0))
                                 expect((m.handler as! TestHandler).accessedAddresses).to(beEmpty())
                                 expect((m.handler as! TestHandler).storageRequests).to(beEmpty())
                                 expect(m.pc).to(equal(0))
@@ -165,7 +157,7 @@ final class InstructionSLoadSpec: QuickSpec {
             it("charges a repeated slot as warm without caching its value") {
                 for fork in HardFork.allCases.drop(while: { $0 != .Berlin }) {
                     let m = Machine(data: [], code: [Opcode.SLOAD.rawValue, Opcode.SLOAD.rawValue], gasLimit: 2200, memoryLimit: 0,
-                                    context: Self.context, state: ExecutionState(), handler: TestHandler(), hardFork: fork)
+                                    context: Self.context, handler: TestHandler(), hardFork: fork)
                     let handler = m.handler as! TestHandler
                     handler.storages[address] = [key: key]
                     expect(m.stack.push(value: word)).to(beSuccess())
@@ -181,7 +173,7 @@ final class InstructionSLoadSpec: QuickSpec {
                     expect(m.stack.data).to(equal([.MAX]))
                     expect(m.gas.remaining).to(equal(0))
                     expect(handler.storageRequests.map(\.index)).to(equal([key, key]))
-                    expect(m.state.accessedStorage.count).to(equal(1))
+                    expect(handler.accessedStorage.count).to(equal(1))
                 }
             }
 
@@ -190,8 +182,8 @@ final class InstructionSLoadSpec: QuickSpec {
                     for otherIndex in [H256.ZERO, H256(from: U256(from: 1) << 255)] {
                         let m = TestMachine.machine(opcode: .SLOAD, gasLimit: 2100, context: Self.context, hardFork: fork)
                         m.handler.warmTarget(address: address)
-                        m.state.warm(address: address, index: otherIndex)
-                        m.state.warm(address: TestHandler.address2, index: key)
+                        m.handler.warmTarget(address: address, index: otherIndex)
+                        m.handler.warmTarget(address: TestHandler.address2, index: key)
                         expect(m.stack.push(value: word)).to(beSuccess())
 
                         m.evalLoop()
@@ -199,7 +191,7 @@ final class InstructionSLoadSpec: QuickSpec {
                         expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                         expect(m.stack.data).to(equal([.ZERO]))
                         expect(m.gas.remaining).to(equal(0))
-                        expect(m.state.accessedStorage.count).to(equal(3))
+                        expect((m.handler as! TestHandler).accessedStorage.count).to(equal(3))
                         expect((m.handler as! TestHandler).accessedAddresses).to(equal([address]))
                         expect((m.handler as! TestHandler).storageRequests.count).to(equal(1))
                     }
@@ -207,10 +199,14 @@ final class InstructionSLoadSpec: QuickSpec {
             }
 
             it("uses parent slot warmth without inserting it into the child") {
-                let parent = ExecutionState()
-                parent.warm(address: address, index: key)
-                let m = TestMachine.machine(opcode: .SLOAD, gasLimit: 100, context: Self.context, hardFork: .Berlin)
-                m.state.parent = parent
+                let backend = MockBackend()
+                let state = MemoryState(gasLimit: 100, backend: backend, hardFork: .Berlin)
+                let slot = MemoryState.Storage(address: address, index: key)
+                let handler = Executor(state: state)
+                handler.warmTarget(address: address, index: key)
+                state.enter(gasLimit: 100, isStatic: true)
+                let m = Machine(data: [], code: [Opcode.SLOAD.rawValue], gasLimit: 100, memoryLimit: 0,
+                                context: Self.context, handler: handler, hardFork: .Berlin)
                 expect(m.stack.push(value: word)).to(beSuccess())
 
                 m.evalLoop()
@@ -218,9 +214,9 @@ final class InstructionSLoadSpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                 expect(m.stack.data).to(equal([.ZERO]))
                 expect(m.gas.remaining).to(equal(0))
-                expect(m.state.accessedStorage).to(beEmpty())
-                expect(parent.accessedStorage.count).to(equal(1))
-                expect((m.handler as! TestHandler).storageRequests.count).to(equal(1))
+                expect(state.metadata.accessed?.storage).to(beEmpty())
+                expect(state.parent?.metadata.accessed?.storage).to(equal(Set([slot])))
+                expect(backend.storageRequests).to(equal(1))
             }
 
             it("replaces the top of a full stack") {
@@ -246,16 +242,16 @@ final class InstructionSLoadSpec: QuickSpec {
                         state.setStorage(address: address, key: key, value: value)
                     }
                     state.enter(gasLimit: 2100, isStatic: true)
-                    let handler = StateHandler(state: state)
+                    let handler = Executor(state: state)
                     let m = Machine(data: [], code: [Opcode.SLOAD.rawValue], gasLimit: 2100, memoryLimit: 0,
-                                    context: Self.context, state: ExecutionState(), handler: handler, hardFork: .Cancun)
+                                    context: Self.context, handler: handler, hardFork: .Cancun)
                     expect(m.stack.push(value: word)).to(beSuccess())
                     m.evalLoop()
 
                     expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                     expect(m.stack.data).to(equal([U256(from: value)]))
                     expect(m.gas.remaining).to(equal(0))
-                    expect(handler.storageRequests.map(\.index)).to(equal([key]))
+                    expect(backend.storageRequests).to(equal(1))
                     expect(state.storages).to(beEmpty())
                     state.exitRevert()
                 }
