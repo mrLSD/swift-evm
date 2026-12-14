@@ -292,7 +292,7 @@ final class InstructionBlockHashSpec: QuickSpec {
                 handler.blockNumberValue = U256(from: 1)
                 handler.blockHashes[.ZERO] = .MAX
                 let m = Machine(data: [], code: [Opcode.BLOCKHASH.rawValue], gasLimit: 20, memoryLimit: 0,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Byzantium)
+                                context: TestMachine.defaultContext(), handler: handler, hardFork: .Byzantium)
                 expect(m.stack.push(value: .ZERO)).to(beSuccess())
                 expect(handler.isStatic()).to(beTrue())
 

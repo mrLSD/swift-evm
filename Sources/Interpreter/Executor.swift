@@ -74,10 +74,26 @@ public final class Executor {
         }
     }
 
+    /// EIP-161 emptiness of an authority, using its basic fields and its own code read in steps 5 and 6
+    /// of EIP-7702. Both must describe the same account before the delegation is updated.
+    ///
+    /// The result must agree with `MemoryState.isEmpty(address:)` at that point without another state lookup.
+    static func isAuthorityAccountEmpty(basic: BasicAccount, code: [UInt8]) -> Bool {
+        basic.balance.isZero && basic.nonce == 0 && code.isEmpty
+    }
+
     /// Applies an EIP-7702 authorization list to the root state before the first call frame, from Prague onward.
+    ///
+    /// The caller checks the chain ID and recovers the authority (steps 1 and 3), reporting the result
+    /// in `Authorization.isValid`. This method checks the nonce bound (step 2) and applies steps 4–9.
     /// Entries are processed in order. Each accepted entry sets or clears the delegation and increments the
     /// authority's nonce, so later entries for the same authority see the updated code and nonce.
     /// An entry rejected for its code or account nonce still warms the authority for transaction execution.
+    ///
+    /// Step 7 refunds an accepted entry only if its authority was nonempty under EIP-161 immediately
+    /// before the update. An account can exist in the backend or journal and still be empty.
+    ///
+    /// See [EIP-7702, Behavior](https://eips.ethereum.org/EIPS/eip-7702#behavior).
     func authorizedAccounts(_ authorizationList: [Authorization]) {
         guard hardFork.isPrague() else {
             return
@@ -109,19 +125,21 @@ public final class Executor {
             }
 
             // Step 6: match the authority's current nonce, including increments from earlier entries.
-            guard state.basic(address: authority).nonce == authorization.nonce else {
+            let basic = state.basic(address: authority)
+            guard basic.nonce == authorization.nonce else {
                 continue
             }
 
-            // Step 7: each existing authority earns PER_EMPTY_ACCOUNT_COST minus PER_AUTH_BASE_COST.
-            // Check before setCode can create the account. An existing empty account also earns the refund.
-            if state.exists(address: authority) {
+            // EIP-7702 step 7: only a nonempty authority earns PER_EMPTY_ACCOUNT_COST minus PER_AUTH_BASE_COST.
+            // An existence check would also count empty accounts. Use the fields from steps 5 and 6
+            // before setCode or the nonce increment can change the result.
+            if !Self.isAuthorityAccountEmpty(basic: basic, code: code) {
                 refundedAccounts += 1
             }
 
             // Step 8: the zero target clears the code. Every other target installs 0xef0100 + its address.
             let delegationClearing = authorization.address == .ZERO
-            state.setCode(address: authority, code: delegationClearing ? [] : authorization.delegationCode())
+            state.setCode(address: authority, code: delegationClearing ? [] : authorization.delegationCode(), basic: basic)
 
             // Step 9: both setting and clearing consume the nonce. Steps 2 and 6 rule out overflow.
             _ = state.incNonce(address: authority)
@@ -185,7 +203,7 @@ public final class Executor {
 
         // Precompile dispatch belongs here, before creating a bytecode runtime.
         let runtime = Runtime(code: code, data: input, gasLimit: gasLimit, memoryLimit: memoryLimit,
-                              context: context, state: ExecutionState(), handler: self, hardFork: hardFork)
+                              context: context, handler: self, hardFork: hardFork)
         return .Trap(TaggedRuntime(kind: .Call(codeAddress), inner: runtime))
     }
 }
@@ -202,6 +220,14 @@ extension Executor: InterpreterHandler {
 
     public func warmTarget(address: H160) {
         state.metadata.accessAddress(address)
+    }
+
+    public func isCold(address: H160, index: H256) -> Bool {
+        return state.isStorageCold(address: address, key: index)
+    }
+
+    public func warmTarget(address: H160, index: H256) {
+        state.metadata.accessStorage(address: address, key: index)
     }
 
     public func balance(address: H160) -> U256 {

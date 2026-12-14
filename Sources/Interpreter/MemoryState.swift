@@ -71,6 +71,7 @@ public class MemoryState {
 
         /// Initializes root metadata with the supplied gasometer. The root starts outside a static call
         /// with no call depth. From Berlin onward its journal starts empty and can be warmed before execution.
+        /// To create a root from a transaction gas limit, use `MemoryState.init(gasLimit:backend:hardFork:)`.
         ///
         /// - Parameters:
         ///   - gasometer: The gas budget and accounting state for the root.
@@ -129,7 +130,7 @@ public class MemoryState {
             return gasLimit
         }
 
-        /// Credits the EIP-7702 refund for accepted entries whose authority already existed.
+        /// Credits the EIP-7702 refund for accepted entries whose authority was nonempty before each update.
         /// Each such entry refunds the difference between the upfront charge and the authorization's base cost.
         /// This adds to the transaction refund counter without changing the gas available for execution.
         /// The credit fits in `Int64`: each entry refunds at most half its upfront charge against the `UInt64` gas limit.
@@ -304,14 +305,15 @@ public class MemoryState {
         }
     }
 
-    /// Initialize `MemoryState` with predefined metadata.
+    /// Creates the root state for a transaction from its gas limit, backend and hard fork.
+    /// The root starts with the full gas budget. Its access journal starts empty from Berlin onward.
     public init(gasLimit: UInt64, backend: any Backend, hardFork: HardFork) {
         self.metadata = Metadata(gasometer: Gas(limit: gasLimit), hardFork: hardFork)
         self.backend = backend
         self.codeCache = CodeCache()
     }
 
-    /// Initialize `MemoryState` with predefined metadata, backend.
+    /// Creates a state with the supplied metadata, preserving its gas budget, fork and access journal.
     public init(metadata: Metadata, backend: any Backend) {
         self.metadata = metadata
         self.backend = backend
@@ -463,6 +465,13 @@ public class MemoryState {
     public func setCode(address: H160, code: [UInt8]) {
         _ = getAccountAndTouch(address)
         accounts[address]?.setCode(code)
+    }
+
+    /// Sets an authority's code in EIP-7702 step 8 using the balance and nonce read for this address
+    /// in step 6. The first write replaces both code and hash, so it needs no further account lookup.
+    /// As in `getAccountAndTouch`, a new entry starts with `reset` clear and a local entry keeps its flag.
+    func setCode(address: H160, code: [UInt8], basic: BasicAccount) {
+        accounts[address, default: StateAccount(basic: basic, code: nil, reset: false)].setCode(code)
     }
 
     /// Check if the account at the given address is empty (EIP-161): zero balance, zero nonce and no code.

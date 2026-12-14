@@ -146,6 +146,85 @@ final class MemoryStateSpec: QuickSpec {
                 let b = H160(from: [UInt8](repeating: 0x22, count: 20))
                 let marker: [UInt8] = [0xef, 0x01, 0x00] + b.BYTES
 
+                it("agrees with isEmpty for authority fields from the backend, journal and parent") {
+                    func check(_ state: MemoryState, empty: Bool, _ detail: String) {
+                        let basic = state.basic(address: a)
+                        let code = state.code(address: a)
+                        expect(Executor.isAuthorityAccountEmpty(basic: basic, code: code)).to(equal(empty), description: detail)
+                        expect(state.isEmpty(address: a)).to(equal(empty), description: detail)
+                    }
+
+                    let accounts: [(basic: BasicAccount, emptyWithoutCode: Bool)] = [
+                        (.default, true),
+                        (.init(balance: U256(from: 1), nonce: 0), false),
+                        (.init(balance: .ZERO, nonce: 1), false),
+                        (.init(balance: U256(from: 1), nonce: 1), false),
+                    ]
+                    let codes: [[UInt8]] = [[], marker, [0x00]]
+                    for fork in HardFork.allCases {
+                        let absent = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        check(absent, empty: true, "fork \(fork), absent")
+                        for item in accounts {
+                            for code in codes {
+                                let detail = "fork \(fork), \(item.basic), code \(code)"
+                                let empty = item.emptyWithoutCode && code.isEmpty
+                                let backend = MockBackend()
+                                backend.accounts[a] = item.basic
+                                backend.codes[a] = code
+                                let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                                check(state, empty: empty, "\(detail), backend")
+
+                                // A touch copies only the basic fields. Clearing the code then shadows the backend.
+                                state.touch(address: a)
+                                check(state, empty: empty, "\(detail), touched")
+                                state.setCode(address: a, code: [])
+                                check(state, empty: item.emptyWithoutCode, "\(detail), cleared")
+
+                                let local = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                                local.setCode(address: a, code: code)
+                                local.deposit(address: a, value: item.basic.balance)
+                                if item.basic.nonce == 1 {
+                                    _ = local.incNonce(address: a)
+                                }
+                                check(local, empty: empty, "\(detail), journal")
+                                local.enter(gasLimit: 0, isStatic: false)
+                                check(local, empty: empty, "\(detail), inherited")
+                            }
+                        }
+                    }
+                }
+
+                it("reuses the authority's basic fields and keeps storage resets local to the frame") {
+                    let hash = marker.withUnsafeBytes { Keccak256.hash($0) }
+                    for fork in HardFork.allCases {
+                        let detail = "fork \(fork)"
+                        let backend = MockBackend()
+                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        state.resetStorage(address: a)
+                        state.deposit(address: a, value: U256(from: 7))
+                        _ = state.incNonce(address: a)
+                        let basic = BasicAccount(balance: U256(from: 7), nonce: 1)
+
+                        state.setCode(address: a, code: marker, basic: state.basic(address: a))
+                        expect(state.accounts[a]?.basic).to(equal(basic), description: detail)
+                        expect(state.accounts[a]?.reset).to(beTrue(), description: detail)
+                        expect(state.accounts[a]?.codeHash).to(equal(hash), description: detail)
+
+                        state.enter(gasLimit: 0, isStatic: false)
+                        state.setCode(address: a, code: [], basic: state.basic(address: a))
+                        expect(state.accounts[a]?.basic).to(equal(basic), description: detail)
+                        expect(state.accounts[a]?.reset).to(beFalse(), description: detail)
+                        expect(state.accounts[a]?.codeHash).to(equal(.KECCAK_EMPTY), description: detail)
+                        state.exitRevert()
+
+                        expect(state.accounts[a]?.reset).to(beTrue(), description: detail)
+                        expect(state.accounts[a]?.code).to(equal(marker), description: detail)
+                        expect(state.accounts[a]?.codeHash).to(equal(hash), description: detail)
+                        expect(backend.basicRequests).to(equal([a]), description: detail)
+                        expect(backend.codeRequests + backend.codeHashRequests).to(beEmpty(), description: detail)
+                    }
+                }
+
                 it("returns ordinary and malformed designation bytes without caching") {
                     let codes: [[UInt8]] = [[0x60, 0x01], [], Array(marker.dropLast()), marker + [0], [0xef, 0x01, 0x01] + b.BYTES]
                     for code in codes {

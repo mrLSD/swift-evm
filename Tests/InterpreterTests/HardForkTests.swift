@@ -44,7 +44,7 @@ final class InterpreterHardForkSpec: QuickSpec {
                     for fork in HardFork.allCases {
                         let machine = Machine(
                             data: [], code: [], gasLimit: 100, memoryLimit: 1024,
-                            context: TestMachine.defaultContext(), state: ExecutionState(), handler: TestHandler(), hardFork: fork
+                            context: TestMachine.defaultContext(), handler: TestHandler(), hardFork: fork
                         )
                         expect(machine.hardFork).to(equal(fork))
                     }

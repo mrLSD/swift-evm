@@ -221,7 +221,7 @@ final class InstructionPrevrandaoSpec: QuickSpec {
                 for (fork, expected) in [(HardFork.London, U256(from: 999)), (.Paris, U256(from: 22))] {
                     let handler = StaticHandler()
                     let m = Machine(data: [], code: [Opcode.PREVRANDAO.rawValue], gasLimit: 2, memoryLimit: 0,
-                                    context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: fork)
+                                    context: TestMachine.defaultContext(), handler: handler, hardFork: fork)
                     expect(handler.isStatic()).to(beTrue())
 
                     m.evalLoop()

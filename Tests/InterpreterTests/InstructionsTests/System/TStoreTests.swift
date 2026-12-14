@@ -22,7 +22,7 @@ final class InstructionTStoreSpec: QuickSpec {
                         for count in 0 ... 2 {
                             let handler = StaticHandler()
                             let m = Machine(data: [], code: [Opcode.TSTORE.rawValue], gasLimit: budget, memoryLimit: 0,
-                                            context: Self.context, state: ExecutionState(), handler: handler, hardFork: fork)
+                                            context: Self.context, handler: handler, hardFork: fork)
                             for _ in 0 ..< count {
                                 expect(m.stack.push(value: word)).to(beSuccess())
                             }
@@ -97,7 +97,7 @@ final class InstructionTStoreSpec: QuickSpec {
                         for count in 0 ... 1 {
                             let handler = isStatic ? StaticHandler() : TestHandler()
                             let m = Machine(data: [], code: [Opcode.TSTORE.rawValue], gasLimit: 0, memoryLimit: 0,
-                                            context: Self.context, state: ExecutionState(), handler: handler, hardFork: fork)
+                                            context: Self.context, handler: handler, hardFork: fork)
                             if count == 1 {
                                 expect(m.stack.push(value: word)).to(beSuccess())
                             }
@@ -121,7 +121,7 @@ final class InstructionTStoreSpec: QuickSpec {
                             let handler = StaticHandler()
                             handler.tstorages[address] = [key: value]
                             let m = Machine(data: [], code: [Opcode.TSTORE.rawValue], gasLimit: budget, memoryLimit: 0,
-                                            context: Self.context, state: ExecutionState(), handler: handler, hardFork: fork)
+                                            context: Self.context, handler: handler, hardFork: fork)
                             expect(m.stack.push(value: value)).to(beSuccess())
                             expect(m.stack.push(value: word)).to(beSuccess())
 
@@ -208,16 +208,15 @@ final class InstructionTStoreSpec: QuickSpec {
             it("overwrites and clears a slot without refunds, memory changes or warming") {
                 for warm in [false, true] {
                     let handler = TestHandler()
-                    let state = ExecutionState()
                     if warm {
                         handler.warmTarget(address: address)
-                        state.warm(address: address, index: key)
+                        handler.warmTarget(address: address, index: key)
                     }
                     let addresses = handler.accessedAddresses
-                    let storage = state.accessedStorage
+                    let storage = handler.accessedStorage
                     for value in [word, word, U256.MAX, .ZERO] {
                         let m = Machine(data: [], code: [Opcode.TSTORE.rawValue], gasLimit: 103, memoryLimit: 32,
-                                        context: Self.context, state: state, handler: handler, hardFork: .Cancun)
+                                        context: Self.context, handler: handler, hardFork: .Cancun)
                         expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                         expect(m.memory.set(offset: 0, value: [0xab], size: 1)).to(beSuccess())
                         let memory = m.memory.get(offset: 0, size: 32)
@@ -236,7 +235,7 @@ final class InstructionTStoreSpec: QuickSpec {
                         expect(m.gas.memoryGas).to(equal(memoryGas))
                         expect(handler.tstorages[address]).to(equal([key: value]))
                         expect(handler.accessedAddresses).to(equal(addresses))
-                        expect(state.accessedStorage).to(equal(storage))
+                        expect(handler.accessedStorage).to(equal(storage))
                     }
                     expect(handler.tstoreRequests.map(\.value)).to(equal([word, word, .MAX, .ZERO]))
                     expect(handler.tloadRequests).to(beEmpty())
@@ -259,7 +258,7 @@ final class InstructionTStoreSpec: QuickSpec {
                 code += push32(key) + [Opcode.TLOAD.rawValue] + push32(other) + [Opcode.TLOAD.rawValue]
                 // Eight PUSH32 and one PUSH1 cost 27; three TSTORE and three TLOAD cost 600.
                 let m = Machine(data: [], code: code, gasLimit: 627, memoryLimit: 0,
-                                context: Self.context, state: ExecutionState(), handler: handler, hardFork: .Cancun)
+                                context: Self.context, handler: handler, hardFork: .Cancun)
 
                 m.evalLoop()
 
@@ -283,7 +282,7 @@ final class InstructionTStoreSpec: QuickSpec {
                     state.enter(gasLimit: 106, isStatic: false)
                     let code: [UInt8] = [Opcode.TSTORE.rawValue, Opcode.PUSH1.rawValue, 0, Opcode.PUSH1.rawValue, 0, ending.rawValue]
                     let m = Machine(data: [], code: code, gasLimit: 106, memoryLimit: 0,
-                                    context: Self.context, state: ExecutionState(), handler: handler, hardFork: .Cancun)
+                                    context: Self.context, handler: handler, hardFork: .Cancun)
                     expect(m.stack.push(value: .MAX)).to(beSuccess())
                     expect(m.stack.push(value: word)).to(beSuccess())
 
@@ -308,7 +307,7 @@ final class InstructionTStoreSpec: QuickSpec {
                     }
 
                     let reader = Machine(data: [], code: [Opcode.TLOAD.rawValue], gasLimit: 100, memoryLimit: 0,
-                                         context: Self.context, state: ExecutionState(), handler: handler, hardFork: .Cancun)
+                                         context: Self.context, handler: handler, hardFork: .Cancun)
                     expect(reader.stack.push(value: word)).to(beSuccess())
 
                     reader.evalLoop()

@@ -188,7 +188,7 @@ final class InstructionBlobBaseFeeSpec: QuickSpec {
                 let handler = StaticHandler()
                 handler.blobBaseFeeValue = U128(from: 60_000_000)
                 let m = Machine(data: [], code: [Opcode.BLOBBASEFEE.rawValue], gasLimit: 2, memoryLimit: 0,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Cancun)
+                                context: TestMachine.defaultContext(), handler: handler, hardFork: .Cancun)
                 expect(handler.isStatic()).to(beTrue())
 
                 m.evalLoop()

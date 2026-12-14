@@ -211,7 +211,7 @@ final class InstructionReturnDataSizeSpec: QuickSpec {
             it("is allowed in a static call") {
                 let handler = StaticHandler()
                 let m = Machine(data: [], code: [Opcode.RETURNDATASIZE.rawValue], gasLimit: 2, memoryLimit: 0,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Byzantium)
+                                context: TestMachine.defaultContext(), handler: handler, hardFork: .Byzantium)
                 m.returnData = Machine.ReturnData(buffer: [0, 1, 0], length: 0, offset: 0)
                 expect(handler.isStatic()).to(beTrue())
 

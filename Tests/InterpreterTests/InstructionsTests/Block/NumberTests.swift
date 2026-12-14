@@ -138,7 +138,7 @@ final class InstructionNumberSpec: QuickSpec {
                 let handler = StaticHandler()
                 handler.blockNumberValue = U256(from: 22_000_789)
                 let m = Machine(data: [], code: [Opcode.NUMBER.rawValue], gasLimit: 2, memoryLimit: 0,
-                                context: TestMachine.defaultContext(), state: ExecutionState(), handler: handler, hardFork: .Byzantium)
+                                context: TestMachine.defaultContext(), handler: handler, hardFork: .Byzantium)
                 expect(handler.isStatic()).to(beTrue())
 
                 m.evalLoop()
