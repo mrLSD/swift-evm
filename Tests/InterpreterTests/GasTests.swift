@@ -14,6 +14,7 @@ final class InterpreterGasSpec: QuickSpec {
                     expect(gas.limit).to(equal(limit))
                     expect(gas.remaining).to(equal(limit))
                     expect(gas.refunded).to(equal(0))
+                    expect(gas.floorGas).to(equal(0))
                     expect(gas.spent).to(equal(UInt64(0)))
                 }
 
@@ -24,6 +25,7 @@ final class InterpreterGasSpec: QuickSpec {
                     expect(gas.limit).to(equal(limit))
                     expect(gas.remaining).to(equal(UInt64(0)))
                     expect(gas.refunded).to(equal(0))
+                    expect(gas.floorGas).to(equal(0))
                     expect(gas.spent).to(equal(limit))
                 }
 
@@ -316,6 +318,176 @@ final class InterpreterGasSpec: QuickSpec {
                     gas.recordRefund(refund: -1)
 
                     expect(gas.refunded).to(equal(Int64.min))
+                }
+            }
+
+            context("transaction costs") {
+                let address = H160(from: [UInt8](repeating: 0x11, count: 20))
+                let other = H160(from: [UInt8](repeating: 0x22, count: 20))
+                let key = H256(from: U256(from: 7))
+
+                // Entries repeat an address and keys repeat a slot: all 4 addresses and 7 keys are charged.
+                let list = [AccessListItem(address: address, storageKeys: [key, key]),
+                            AccessListItem(address: address, storageKeys: [.ZERO, key]),
+                            AccessListItem(address: other, storageKeys: []),
+                            AccessListItem(address: other, storageKeys: [.ZERO, key, H256(from: U256(from: 8))])]
+
+                it("collects the full call and creation inputs before fork pricing") {
+                    let data = [UInt8](repeating: 0, count: 3) + [UInt8](repeating: 1, count: 30)
+                    let call = GasCost.callTransactionCost(data: data, accessList: list, authorizationCount: 2)
+                    let create = GasCost.createTransactionCost(data: data, accessList: list)
+
+                    expect(call).to(equal(.Call(zeroDataLen: 3, nonZeroDataLen: 30, accessListAddressLen: 4,
+                                                accessListStorageLen: 7, authorizationCount: 2)))
+                    expect(create).to(equal(.Create(zeroDataLen: 3, nonZeroDataLen: 30, accessListAddressLen: 4,
+                                                    accessListStorageLen: 7, initCodeCost: 4)))
+                }
+
+                it("rounds initcode up to 32-byte words independently of the size limit") {
+                    let cases: [(length: Int, gas: UInt64)] = [
+                        (0, 0), (1, 2), (31, 2), (32, 2), (33, 4), (63, 4), (64, 4), (65, 6),
+                        (49151, 3072), (49152, 3072), (49153, 3074),
+                    ]
+                    for item in cases {
+                        let data = [UInt8](repeating: 0, count: item.length)
+                        expect(GasCost.initCodeCost(data: data)).to(equal(item.gas), description: "length \(item.length)")
+                    }
+                }
+
+                it("prices every call component on each side of the Istanbul, Berlin and Prague boundaries") {
+                    let forks = HardFork.allCases
+                    let eras = [Array(forks.prefix(while: { $0 != .Istanbul })), [.Istanbul],
+                                Array(forks.drop(while: { $0 != .Berlin }).prefix(while: { $0 != .Prague })),
+                                Array(forks.drop(while: { $0 != .Prague }))]
+                    expect(eras.flatMap { $0 }).to(equal(forks))
+                    expect(eras[0].last).to(equal(.Constantinople))
+                    expect(eras[2].last).to(equal(.Cancun))
+
+                    let singleKeyEntry = AccessListItem(address: address, storageKeys: [key])
+                    let long = [UInt8](repeating: 0xFF, count: 1000) + [UInt8](repeating: 0, count: 1000)
+                    // Columns: calldata, access list, authorizations; then the intrinsic gas and the floor
+                    // before Istanbul, on Istanbul, from Berlin and from Prague.
+                    let cases: [([UInt8], [AccessListItem], UInt64, [(UInt64, UInt64)])] = [
+                        ([], [], 0, [(21000, 0), (21000, 0), (21000, 0), (21000, 21000)]),
+                        ([0], [], 0, [(21004, 0), (21004, 0), (21004, 0), (21004, 21010)]),
+                        ([1], [], 0, [(21068, 0), (21016, 0), (21016, 0), (21016, 21040)]),
+                        ([0x80], [], 0, [(21068, 0), (21016, 0), (21016, 0), (21016, 21040)]),
+                        ([0xFF], [], 0, [(21068, 0), (21016, 0), (21016, 0), (21016, 21040)]),
+                        (long, [], 0, [(93000, 0), (41000, 0), (41000, 0), (41000, 71000)]),
+                        ([], [AccessListItem(address: address, storageKeys: [])], 0, [(21000, 0), (21000, 0), (23400, 0), (23400, 21000)]),
+                        ([], [singleKeyEntry], 0, [(21000, 0), (21000, 0), (25300, 0), (25300, 21000)]),
+                        ([], [singleKeyEntry, singleKeyEntry], 0, [(21000, 0), (21000, 0), (29600, 0), (29600, 21000)]),
+                        ([], list, 0, [(21000, 0), (21000, 0), (43900, 0), (43900, 21000)]),
+                        ([], [], 1, [(21000, 0), (21000, 0), (21000, 0), (46000, 21000)]),
+                        ([], [], 3, [(21000, 0), (21000, 0), (21000, 0), (96000, 21000)]),
+                        ([0, 1, 0, 0x80, 0], list, 2, [(21148, 0), (21044, 0), (43944, 0), (93944, 21110)])
+                    ]
+
+                    for (era, group) in eras.enumerated() {
+                        for fork in group {
+                            for (index, item) in cases.enumerated() {
+                                let cost = GasCost.calculateIntrinsicGasAndGasFloor(
+                                    data: item.0, accessList: item.1, authorizationCount: item.2, hardFork: fork, isContractCreation: false
+                                )
+                                let detail = "fork \(fork), case \(index)"
+                                expect(cost.intrinsic).to(equal(item.3[era].0), description: detail)
+                                expect(cost.floor).to(equal(item.3[era].1), description: detail)
+                            }
+                        }
+                    }
+                }
+
+                it("prices creation across Homestead, Istanbul, Berlin, Shanghai and Prague") {
+                    let forks = HardFork.allCases
+                    let eras: [[HardFork]] = [
+                        [.Frontier],
+                        Array(forks.drop(while: { $0 != .Homestead }).prefix(while: { $0 != .Istanbul })),
+                        [.Istanbul],
+                        Array(forks.drop(while: { $0 != .Berlin }).prefix(while: { $0 != .Shanghai })),
+                        Array(forks.drop(while: { $0 != .Shanghai }).prefix(while: { $0 != .Prague })),
+                        Array(forks.drop(while: { $0 != .Prague })),
+                    ]
+                    expect(eras.flatMap { $0 }).to(equal(forks))
+                    expect(eras[1].first).to(equal(.Homestead))
+                    expect(eras[1].last).to(equal(.Constantinople))
+                    expect(eras[3].first).to(equal(.Berlin))
+                    expect(eras[3].last).to(equal(.Paris))
+                    expect(eras[4].first).to(equal(.Shanghai))
+                    expect(eras[4].last).to(equal(.Cancun))
+                    expect(eras[5].first).to(equal(.Prague))
+
+                    // Columns follow the six eras above. The floor uses only the 21000 base and data tokens.
+                    let cases: [(data: [UInt8], list: [AccessListItem], prices: [(UInt64, UInt64)])] = [
+                        ([], [], [(21000, 0), (53000, 0), (53000, 0), (53000, 0), (53000, 0), (53000, 21000)]),
+                        ([0, 1, 0, 0x80, 0], list,
+                         [(21148, 0), (53148, 0), (53044, 0), (75944, 0), (75946, 0), (75946, 21110)]),
+                        (Array(repeating: 0, count: 32), [],
+                         [(21128, 0), (53128, 0), (53128, 0), (53128, 0), (53130, 0), (53130, 21320)]),
+                        (Array(repeating: 0xFF, count: 33), [],
+                         [(23244, 0), (55244, 0), (53528, 0), (53528, 0), (53532, 0), (53532, 22320)]),
+                        (Array(repeating: 1, count: 49152), [],
+                         [(3_363_336, 0), (3_395_336, 0), (839_432, 0), (839_432, 0), (842_504, 0), (842_504, 1_987_080)]),
+                    ]
+
+                    for (era, group) in eras.enumerated() {
+                        for fork in group {
+                            for item in cases {
+                                let detail = "fork \(fork), initcode length \(item.data.count)"
+                                // The raw calculator ignores the authorization count for creation.
+                                let cost = GasCost.calculateIntrinsicGasAndGasFloor(
+                                    data: item.data, accessList: item.list, authorizationCount: 2, hardFork: fork, isContractCreation: true
+                                )
+                                expect(cost.intrinsic).to(equal(item.prices[era].0), description: detail)
+                                expect(cost.floor).to(equal(item.prices[era].1), description: detail)
+                            }
+                        }
+                    }
+                }
+
+                it("counts more than UInt32.max calldata tokens without allocating the payload") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+                    // 2^30 nonzero bytes produce 2^32 tokens and 2^25 initcode words.
+                    let call = TransactionCost.Call(zeroDataLen: 0, nonZeroDataLen: 1 << 30, accessListAddressLen: 0,
+                                                    accessListStorageLen: 0, authorizationCount: 0)
+                    let create = TransactionCost.Create(zeroDataLen: 0, nonZeroDataLen: 1 << 30, accessListAddressLen: 0,
+                                                        accessListStorageLen: 0, initCodeCost: 1 << 26)
+                    for fork in forks {
+                        let callGas = GasCost.intrinsicGasAndGasFloor(cost: call, hardFork: fork)
+                        let createGas = GasCost.intrinsicGasAndGasFloor(cost: create, hardFork: fork)
+                        expect(callGas.intrinsic).to(equal(17_179_890_184), description: "fork \(fork)")
+                        expect(createGas.intrinsic).to(equal(17_247_031_048), description: "fork \(fork)")
+                        expect(callGas.floor).to(equal(42_949_693_960), description: "fork \(fork)")
+                        expect(createGas.floor).to(equal(42_949_693_960), description: "fork \(fork)")
+                    }
+                }
+
+                it("ignores the authorization count and returns a zero floor before Prague") {
+                    let forks = HardFork.allCases.prefix(while: { $0 != .Prague })
+                    expect(forks.last).to(equal(.Cancun))
+                    for fork in forks {
+                        // The maximum count would trap if the function multiplied it before Prague.
+                        let inputs = GasCost.callTransactionCost(data: [0], accessList: [], authorizationCount: .max)
+                        let cost = GasCost.intrinsicGasAndGasFloor(cost: inputs, hardFork: fork)
+                        expect(cost.intrinsic).to(equal(21004), description: "fork \(fork)")
+                        expect(cost.floor).to(equal(0), description: "fork \(fork)")
+                    }
+                }
+
+                it("returns the largest representable call intrinsic gas from Prague") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+                    let list = [AccessListItem(address: address, storageKeys: [key])]
+                    let data = [UInt8](repeating: 1, count: 82)
+                    // Every call price is a multiple of four, so the largest representable cost is UInt64.max - 3.
+                    // 21000 + 82 × 16 + 2400 + 1900 + 25000 × 737_869_762_948_381 reaches it exactly.
+                    let count: UInt64 = 737_869_762_948_381
+                    for fork in forks {
+                        let inputs = GasCost.callTransactionCost(data: data, accessList: list, authorizationCount: count)
+                        let cost = GasCost.intrinsicGasAndGasFloor(cost: inputs, hardFork: fork)
+                        expect(cost.intrinsic).to(equal(UInt64.max - 3), description: "fork \(fork)")
+                        expect(cost.floor).to(equal(24280), description: "fork \(fork)")
+                    }
                 }
             }
 
