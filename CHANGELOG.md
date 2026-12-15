@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-15
+
+`SLOAD` and `SSTORE` now recognize storage slots warmed by an access list or a parent call frame. This release also corrects EIP-7702 refunds and adds internal gas accounting for message-call and contract-creation transactions. Custom interpreter handlers and clients that reference `ExecutionState` require source changes.
+
+### Breaking Changes
+- **Two new `InterpreterHandler` requirements.** Implement `isCold(address: H160, index: H256) -> Bool` as a read-only lookup of the address and storage key in the current frame and its ancestors. Implement `warmTarget(address: H160, index: H256)` to record the pair in the current frame. The address-only overloads remain separate. `Executor` implements both new methods publicly. Before Berlin, a direct slot lookup reports cold and warming has no effect ([#146]).
+- **Removed the public `ExecutionState` type.** Move any remaining slot tracking into the handler's access journal. The `state:` parameter was removed from the internal `Machine` and `Runtime` initializers ([#146]).
+
+### Fixed
+- **Storage access gas across frames.** From Berlin, a slot warmed by an access list or an ancestor costs 100 gas on the first `SLOAD` and incurs no cold surcharge on `SSTORE`. Warming an account alone leaves its slots cold. A child commit merges newly warmed slots into the parent. Revert and discard drop the child's additions ([#146]).
+- **Authorization refunds.** From Prague, each accepted EIP-7702 entry credits 12,500 gas only if the authority had a nonzero balance, a nonzero nonce or nonempty code immediately before that update. An existing empty account earns no refund. The executor reuses the authority's code and basic fields, avoiding an existence check and a second account read when writing the delegation ([#146]).
+
+### Added
+- **Intrinsic transaction gas.** Internal helpers price calls and contract creation from Frontier through Osaka. The creation base rises from 21,000 to 53,000 gas at Homestead. Nonzero data bytes cost 16 gas instead of 68 from Istanbul. Berlin charges for every access-list address and storage key, including duplicates. Shanghai adds 2 gas per started 32-byte word of initcode. From Prague, calls pay 25,000 gas per authorization, including entries later skipped. No public transaction entry point was added ([#147]).
+- **Gas limits and refunds.** `MemoryState.Metadata.recordTransaction(cost:)` checks the remaining gas against the intrinsic cost and, from Prague, the original limit against the EIP-7623 calldata floor. Failure returns `.OutOfGas` without changing the meter or journal. Only the intrinsic cost reduces the execution budget. The root meter retains the floor. After the top-level frame closes, `Executor.usedGas()` caps the refund at half the gas spent before London and one fifth thereafter, then applies the floor without changing the root refund counter ([#147]).
+
+### Tests
+- **Storage and authorizations.** Tests cover inherited slot warmth, commit and rollback, a 100-gas listed `SLOAD` beside a 2100-gas unlisted read, and a child `SSTORE` restoring a slot cleared by its parent. Refund cases cover empty and touched accounts, local balance and code changes, repeated authorities and backend reads ([#146]).
+- **Transaction gas across forks.** Tests cover exact limits and budgets one gas short, duplicate list entries, initcode word boundaries, large counts and the interaction between refund caps and the calldata floor. A call test runs `PUSH1` and `SLOAD` with exactly the gas left after the intrinsic charge on every supported fork ([#147]).
+
 ## [0.8.5] - 2026-12-09
 
 The executor gains an internal helper for applying EIP-7702 authorization lists to transaction state from Prague onward. The public API is unchanged. The helper uses the existing `Authorization` type and is not yet called by a transaction entry point.
@@ -1057,7 +1077,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 
 
 <!-- Versions -->
-[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.5...HEAD
+[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.6...HEAD
+[0.8.6]: https://github.com/mrLSD/swift-evm/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/mrLSD/swift-evm/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/mrLSD/swift-evm/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/mrLSD/swift-evm/compare/v0.8.2...v0.8.3
@@ -1124,6 +1145,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 [0.1.0]: https://github.com/mrLSD/swift-evm/releases/tag/v0.1.0
 
 <!-- PRs -->
+[#147]: https://github.com/mrLSD/swift-evm/pull/147
+[#146]: https://github.com/mrLSD/swift-evm/pull/146
 [#144]: https://github.com/mrLSD/swift-evm/pull/144
 [#143]: https://github.com/mrLSD/swift-evm/pull/143
 [#141]: https://github.com/mrLSD/swift-evm/pull/141
