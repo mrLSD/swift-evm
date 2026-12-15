@@ -9,6 +9,9 @@ public struct Gas: Equatable, Sendable {
     private(set) var remaining: UInt64
     /// Refunded gas. This is used only at the end of execution.
     private(set) var refunded: Int64
+    /// EIP-7623 minimum gas payable after refunds. Only the transaction's root meter records it.
+    /// Before Prague and in every child frame the floor is zero.
+    private(set) var floorGas: UInt64 = 0
     /// Returns the total amount of gas spent.
     @inline(__always)
     var spent: UInt64 {
@@ -27,6 +30,22 @@ public struct Gas: Equatable, Sendable {
         self.limit = limit
         self.remaining = 0
         self.refunded = 0
+    }
+
+    /// Records a top-level transaction before execution. The intrinsic gas alone comes out of
+    /// the execution budget. From Prague the original limit must also cover the calldata floor,
+    /// which applies at settlement after refunds (EIP-7623).
+    ///
+    /// - Returns: `.failure(.OutOfGas)` if either check fails, leaving the entire meter unchanged.
+    mutating func recordTransaction(cost: TransactionCost, hardFork: HardFork) -> Result<Void, Machine.ExitError> {
+        let (intrinsic, floor) = GasCost.intrinsicGasAndGasFloor(cost: cost, hardFork: hardFork)
+        // Check both bounds before changing the balance or recording the floor.
+        guard self.remaining >= intrinsic && self.limit >= floor else {
+            return .failure(.OutOfGas)
+        }
+        self.floorGas = floor
+        self.remaining -= intrinsic
+        return .success(())
     }
 
     /// Records a refund gas value.
@@ -160,10 +179,24 @@ enum GasConstant {
     static let SSTORE_RESET: UInt64 = 5000
     static let SSTORE_CLEARS: Int64 = 15000
     static let CALL_STIPEND: UInt64 = 2300
+    /// Gas paid for a message-call transaction. Also the base of the EIP-7623 calldata floor.
+    static let GAS_TRANSACTION_CALL: UInt64 = 21000
+    /// Base gas for a contract-creation transaction from Homestead (EIP-2).
+    static let GAS_TRANSACTION_CREATE: UInt64 = 53000
+    /// Gas per started 32-byte word of initcode from Shanghai (EIP-3860).
+    static let INITCODE_WORD: UInt64 = 2
+    /// Gas cost per zero byte of transaction data.
+    static let GAS_TRANSACTION_ZERO_DATA: UInt64 = 4
+    /// Gas cost per address in an EIP-2930 access list.
+    static let GAS_ACCESS_LIST_ADDRESS: UInt64 = 2400
+    /// Gas cost per storage key in an EIP-2930 access list.
+    static let GAS_ACCESS_LIST_STORAGE_KEY: UInt64 = 1900
     /// Upfront gas cost per EIP-7702 authorization list entry.
     static let GAS_PER_EMPTY_ACCOUNT_COST: UInt64 = 25000
     /// Base cost retained for an accepted EIP-7702 authorization whose authority was nonempty.
     static let GAS_PER_AUTH_BASE_COST: UInt64 = 12500
+    /// EIP-7623 floor gas cost per calldata token.
+    static let TOTAL_COST_FLOOR_PER_TOKEN: UInt64 = 10
     /// Base gas cost for KECCAK256 instruction.
     static let KECCAK256: UInt64 = 30
     /// Gas cost per word for KECCAK256 instruction.
@@ -176,8 +209,147 @@ enum GasConstant {
     static let LOGTOPIC: UInt64 = 375
 }
 
+/// Inputs to intrinsic gas pricing, collected independently of the hard fork.
+/// Each access-list entry and each occurrence of a storage key contributes to the counts.
+enum TransactionCost: Equatable {
+    /// A message call carries the full authorization count, including entries later skipped by EIP-7702.
+    case Call(
+        zeroDataLen: UInt64,
+        nonZeroDataLen: UInt64,
+        accessListAddressLen: UInt64,
+        accessListStorageLen: UInt64,
+        authorizationCount: UInt64
+    )
+    /// A creation carries the EIP-3860 word charge for its initcode. It has no authorization list.
+    case Create(
+        zeroDataLen: UInt64,
+        nonZeroDataLen: UInt64,
+        accessListAddressLen: UInt64,
+        accessListStorageLen: UInt64,
+        initCodeCost: UInt64
+    )
+}
+
 /// Gas cost calculations
 enum GasCost {
+    /// Collects the byte counts, access-list lengths and authorization count for a message call.
+    /// Count all authorizations before signature, code and nonce checks can skip any of them.
+    static func callTransactionCost(data: [UInt8], accessList: [AccessListItem], authorizationCount: UInt64) -> TransactionCost {
+        let zeroDataLen = UInt64(data.count { $0 == 0 })
+        let nonZeroDataLen = UInt64(data.count) - zeroDataLen
+        let (addresses, storageKeys) = self.countAccessList(accessList)
+        return .Call(
+            zeroDataLen: zeroDataLen,
+            nonZeroDataLen: nonZeroDataLen,
+            accessListAddressLen: addresses,
+            accessListStorageLen: storageKeys,
+            authorizationCount: authorizationCount
+        )
+    }
+
+    /// Collects byte and access-list counts for a creation transaction, plus the initcode word charge.
+    /// The pricing step decides whether the fork applies that charge.
+    static func createTransactionCost(data: [UInt8], accessList: [AccessListItem]) -> TransactionCost {
+        let zeroDataLen = UInt64(data.count { $0 == 0 })
+        let nonZeroDataLen = UInt64(data.count) - zeroDataLen
+        let (addresses,
+             storageKeys) = self.countAccessList(accessList)
+        return .Create(
+            zeroDataLen: zeroDataLen,
+            nonZeroDataLen: nonZeroDataLen,
+            accessListAddressLen: addresses,
+            accessListStorageLen: storageKeys,
+            initCodeCost: self.initCodeCost(data: data)
+        )
+    }
+
+    /// EIP-3860 charges two gas per 32-byte word of initcode, rounding a partial word up.
+    /// The transaction entry point checks the initcode size limit separately.
+    static func initCodeCost(data: [UInt8]) -> UInt64 {
+        GasConstant.INITCODE_WORD * UInt64(Memory.numWords(data.count))
+    }
+
+    /// EIP-2930 prices the list as supplied, including duplicates that collapse in the access journal.
+    private static func countAccessList(_ accessList: [AccessListItem]) -> (addresses: UInt64, storageKeys: UInt64) {
+        let storageKeys = accessList.reduce(UInt64(0)) { $0 + UInt64($1.storageKeys.count) }
+        return (UInt64(accessList.count), storageKeys)
+    }
+
+    /// Computes intrinsic gas and the EIP-7623 calldata floor directly from transaction data without
+    /// changing the gasometer. The caller validates the transaction type and its permitted lists.
+    ///
+    /// - Parameters:
+    ///   - data: The call's calldata or the creation's initcode.
+    ///   - accessList: The transaction access list, ignored before Berlin.
+    ///   - authorizationCount: The length of the authorization list, ignored for creation and before Prague.
+    ///   - hardFork: The hard fork determining the prices.
+    ///   - isContractCreation: Whether the transaction creates a contract.
+    /// - Returns: The intrinsic gas and the calldata floor. The floor is zero before Prague.
+    /// - Precondition: The input lengths and both costs fit `UInt64`, as required by `intrinsicGasAndGasFloor`.
+    static func calculateIntrinsicGasAndGasFloor(
+        data: [UInt8], accessList: [AccessListItem], authorizationCount: UInt64,
+        hardFork: HardFork, isContractCreation: Bool
+    ) -> (intrinsic: UInt64, floor: UInt64) {
+        let cost = isContractCreation
+            ? self.createTransactionCost(data: data, accessList: accessList)
+            : self.callTransactionCost(data: data, accessList: accessList, authorizationCount: authorizationCount)
+        return self.intrinsicGasAndGasFloor(cost: cost, hardFork: hardFork)
+    }
+
+    /// Prices a call or creation under the selected hard fork.
+    /// A zero calldata byte costs 4 gas. Any other byte costs 68, or 16 from Istanbul (EIP-2028).
+    /// From Berlin every access-list address and storage key is charged, including duplicates (EIP-2930).
+    /// From Prague a call pays for every authorization, including entries that authorization processing
+    /// later skips (EIP-7702). The floor depends on the transaction data alone.
+    /// A list that the fork does not define is ignored; rejecting such a transaction is the caller's task.
+    ///
+    /// - Returns: The intrinsic gas and the calldata floor. The floor is zero before Prague.
+    /// - Precondition: Both costs fit `UInt64`; an input that exceeds it traps on overflow. They fit while
+    ///   the calldata bytes, access-list entries, key occurrences and authorizations that the fork charges
+    ///   total fewer than 7 × 10^14. Bounding the input is the caller's task.
+    static func intrinsicGasAndGasFloor(cost: TransactionCost, hardFork: HardFork) -> (intrinsic: UInt64, floor: UInt64) {
+        // No element costs more than 25000 gas, which gives the bound in the precondition. Memory does
+        // not enforce it: entries may share one key buffer, and every key occurrence is charged.
+        // On overflow the ordinary arithmetic traps instead of wrapping into a smaller charge.
+        let data: (zero: UInt64, nonZero: UInt64)
+        let accessList: (addresses: UInt64, storageKeys: UInt64)
+        var intrinsic: UInt64
+        switch cost {
+        case let .Call(zeros, nonZeros, addresses, keys, authorizationCount):
+            data = (zeros, nonZeros)
+            accessList = (addresses, keys)
+            intrinsic = GasConstant.GAS_TRANSACTION_CALL
+            if hardFork.isPrague() {
+                intrinsic += GasConstant.GAS_PER_EMPTY_ACCOUNT_COST * authorizationCount
+            }
+        case let .Create(zeros, nonZeros, addresses, keys, initCodeCost):
+            data = (zeros, nonZeros)
+            accessList = (addresses, keys)
+            // EIP-2 raised the creation base from 21000 to 53000. EIP-3860 adds the initcode word charge.
+            intrinsic = hardFork.isHomestead() ? GasConstant.GAS_TRANSACTION_CREATE : GasConstant.GAS_TRANSACTION_CALL
+            if hardFork.isShanghai() {
+                intrinsic += initCodeCost
+            }
+        }
+
+        // EIP-2028 reduced the price of a nonzero calldata byte from 68 to 16.
+        let gasTransactionNonZeroData: UInt64 = hardFork.isIstanbul() ? 16 : 68
+        intrinsic += GasConstant.GAS_TRANSACTION_ZERO_DATA * data.zero
+        intrinsic += gasTransactionNonZeroData * data.nonZero
+        if hardFork.isBerlin() {
+            intrinsic += GasConstant.GAS_ACCESS_LIST_ADDRESS * accessList.addresses
+            intrinsic += GasConstant.GAS_ACCESS_LIST_STORAGE_KEY * accessList.storageKeys
+        }
+        guard hardFork.isPrague() else {
+            return (intrinsic, 0)
+        }
+
+        // EIP-7623 counts one calldata token per zero byte and four per nonzero byte.
+        // Creation uses the same 21000 floor base as a call, excluding the creation and initcode charges.
+        let tokensInCalldata = data.zero + 4 * data.nonZero
+        return (intrinsic, GasConstant.GAS_TRANSACTION_CALL + GasConstant.TOTAL_COST_FLOOR_PER_TOKEN * tokensInCalldata)
+    }
+
     /// Calculates the gas cost for a LOG instruction, excluding memory expansion.
     /// Formula: `375 + 8 * size + 375 * n`
     ///

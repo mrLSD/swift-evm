@@ -196,6 +196,163 @@ final class ExecutorSpec: QuickSpec {
                 }
             }
 
+            context("recordCreateTransactionCost") {
+                it("charges initcode and every access-list entry at the fork's prices before warming") {
+                    let forks = HardFork.allCases
+                    // One zero and 32 nonzero bytes cost 2180 before Istanbul and 516 after it.
+                    // Two identical entries cost 8600 from Berlin. Shanghai adds 4 gas for two initcode words.
+                    let initCode = [UInt8(0)] + [UInt8](repeating: 1, count: 32)
+                    let entry = AccessListItem(address: H160(from: [UInt8](repeating: 0x11, count: 20)), storageKeys: [.ZERO])
+                    let list = [entry, entry]
+                    let eras: [([HardFork], UInt64, UInt64)] = [
+                        ([.Frontier], 23180, 0),
+                        (Array(forks.drop(while: { $0 != .Homestead }).prefix(while: { $0 != .Istanbul })), 55180, 0),
+                        ([.Istanbul], 53516, 0),
+                        (Array(forks.drop(while: { $0 != .Berlin }).prefix(while: { $0 != .Shanghai })), 62116, 0),
+                        (Array(forks.drop(while: { $0 != .Shanghai }).prefix(while: { $0 != .Prague })), 62120, 0),
+                        (Array(forks.drop(while: { $0 != .Prague })), 62120, 22290),
+                    ]
+                    expect(eras.flatMap { $0.0 }).to(equal(forks))
+                    expect(eras[1].0.first).to(equal(.Homestead))
+                    expect(eras[1].0.last).to(equal(.Constantinople))
+                    expect(eras[3].0.first).to(equal(.Berlin))
+                    expect(eras[3].0.last).to(equal(.Paris))
+                    expect(eras[4].0.first).to(equal(.Shanghai))
+                    expect(eras[4].0.last).to(equal(.Cancun))
+                    expect(eras[5].0.first).to(equal(.Prague))
+
+                    for (group, intrinsic, floor) in eras {
+                        for fork in group {
+                            let detail = "fork \(fork)"
+                            let short = MemoryState(gasLimit: intrinsic - 1, backend: MockBackend(), hardFork: fork)
+                            let before = short.metadata
+                            let rejected = Executor(state: short).recordCreateTransactionCost(initCode: initCode, accessList: list)
+                            expect(rejected).to(beFailure(equal(.OutOfGas)), description: detail)
+                            expect(short.metadata).to(equal(before), description: detail)
+
+                            let state = MemoryState(gasLimit: intrinsic, backend: MockBackend(), hardFork: fork)
+                            let executor = Executor(state: state)
+                            let charge = executor.recordCreateTransactionCost(initCode: initCode, accessList: list)
+                            expect(charge).to(beSuccess(), description: detail)
+                            expect(state.metadata.gasometer.remaining).to(equal(0), description: detail)
+                            expect(state.metadata.gasometer.floorGas).to(equal(floor), description: detail)
+                            expect(executor.usedGas()).to(equal(intrinsic), description: detail)
+                            expect(state.isCold(entry.address)).to(beTrue(), description: detail)
+                            expect(state.isStorageCold(address: entry.address, key: .ZERO)).to(beTrue(), description: detail)
+                            expect(state.accounts).to(beEmpty(), description: detail)
+                            expect(state.parent).to(beNil(), description: detail)
+                        }
+                    }
+                }
+
+                it("checks the creation floor against the limit and leaves the difference available for execution") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+                    // 1337 nonzero bytes cost 53000 + 21392 + 84 = 74476. The floor is 21000 + 53480.
+                    let initCode = [UInt8](repeating: 0xff, count: 1337)
+                    for fork in forks {
+                        let detail = "fork \(fork)"
+                        let short = MemoryState(gasLimit: 74479, backend: MockBackend(), hardFork: fork)
+                        let before = short.metadata
+                        let rejected = Executor(state: short).recordCreateTransactionCost(initCode: initCode, accessList: [])
+                        expect(rejected).to(beFailure(equal(.OutOfGas)), description: detail)
+                        expect(short.metadata).to(equal(before), description: detail)
+
+                        let state = MemoryState(gasLimit: 74480, backend: MockBackend(), hardFork: fork)
+                        let executor = Executor(state: state)
+                        let charge = executor.recordCreateTransactionCost(initCode: initCode, accessList: [])
+                        expect(charge).to(beSuccess(), description: detail)
+                        expect(state.metadata.gasometer.remaining).to(equal(4), description: detail)
+                        expect(state.metadata.gasometer.floorGas).to(equal(74480), description: detail)
+                        expect(executor.usedGas()).to(equal(74480), description: detail)
+                    }
+                }
+            }
+
+            context("usedGas") {
+                it("keeps the transaction floor in the parent when a child returns its unused gas") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+
+                    let cost = GasCost.callTransactionCost(data: [0], accessList: [], authorizationCount: 0)
+                    for fork in forks {
+                        let detail = "fork \(fork)"
+                        let state = MemoryState(gasLimit: 30000, backend: MockBackend(), hardFork: fork)
+                        let executor = Executor(state: state)
+                        let charge = state.metadata.recordTransaction(cost: cost)
+                        expect(charge).to(beSuccess(), description: detail)
+
+                        let budget = state.metadata.calcGasLimitAndRecord(targetGas: 30000)
+                        expect(budget).to(equal(8996), description: detail)
+
+                        state.enter(gasLimit: budget, isStatic: false)
+                        expect(state.metadata.gasometer.floorGas).to(equal(0), description: detail)
+
+                        state.exitCommit()
+                        expect(state.metadata.gasometer.remaining).to(equal(8996), description: detail)
+                        expect(state.metadata.gasometer.floorGas).to(equal(21010), description: detail)
+                        expect(executor.usedGas()).to(equal(21010), description: detail)
+                    }
+                }
+
+                it("applies the London refund cap and the Prague floor without consuming the refund") {
+                    let beforeLondon = HardFork.allCases.prefix(while: { $0 != .London })
+                    let fromLondon = HardFork.allCases.drop(while: { $0 != .London })
+                    let untilPrague = fromLondon.prefix(while: { $0 != .Prague })
+                    let fromPrague = fromLondon.drop(while: { $0 != .Prague })
+
+                    expect(beforeLondon.last).to(equal(.Berlin))
+                    expect(untilPrague.first).to(equal(.London))
+                    expect(untilPrague.last).to(equal(.Cancun))
+                    expect(fromPrague.first).to(equal(.Prague))
+
+                    let cost = GasCost.callTransactionCost(data: [], accessList: [], authorizationCount: 0)
+                    // The 21000 charge allows a refund of 10500 before London and 4200 from London.
+                    // From Prague an empty call's floor covers the entire 21000.
+                    let cases: [(ArraySlice<HardFork>, UInt64)] = [(beforeLondon, 10500), (untilPrague, 16800), (fromPrague, 21000)]
+
+                    for (forks, expected) in cases {
+                        for fork in forks {
+                            let detail = "fork \(fork)"
+                            var gas = Gas(limit: 100000)
+                            gas.recordRefund(refund: 50000)
+                            let state = MemoryState(metadata: .init(gasometer: gas, hardFork: fork), backend: MockBackend())
+                            let executor = Executor(state: state)
+                            let charge = state.metadata.recordTransaction(cost: cost)
+                            expect(charge).to(beSuccess(), description: detail)
+
+                            let before = state.metadata
+                            expect(executor.usedGas()).to(equal(expected), description: detail)
+                            expect(state.metadata).to(equal(before), description: detail)
+                        }
+                    }
+                }
+
+                it("uses the creation floor only when the refund takes the charge below it") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+
+                    // 1000 nonzero bytes cost 69064 including 32 initcode words. The floor is 61000.
+                    let initCode = [UInt8](repeating: 1, count: 1000)
+                    let cases: [(refund: Int64, payable: UInt64)] = [(-1, 69064), (8063, 61001), (8064, 61000), (8065, 61000)]
+
+                    for fork in forks {
+                        for item in cases {
+                            let detail = "fork \(fork), refund \(item.refund)"
+                            var gas = Gas(limit: 100000)
+                            gas.recordRefund(refund: item.refund)
+                            let state = MemoryState(metadata: .init(gasometer: gas, hardFork: fork), backend: MockBackend())
+                            let executor = Executor(state: state)
+                            let charge = executor.recordCreateTransactionCost(initCode: initCode, accessList: [])
+                            expect(charge).to(beSuccess(), description: detail)
+                            expect(executor.usedGas()).to(equal(item.payable), description: detail)
+                            expect(state.metadata.gasometer.refunded).to(equal(item.refund), description: detail)
+                            expect(state.metadata.gasometer.remaining).to(equal(30936), description: detail)
+                        }
+                    }
+                }
+            }
+
             context("callInner") {
                 let caller = H160(from: [UInt8](repeating: 0x11, count: 20))
                 let address = H160(from: [UInt8](repeating: 0x22, count: 20))
@@ -218,6 +375,155 @@ final class ExecutorSpec: QuickSpec {
                     let transfer = Transfer(source: caller, target: target, value: U256(from: value))
                     let context = Machine.Context(targetAddress: target, callerAddress: caller, callValue: U256(from: value))
                     return executor.callInner(codeAddress: target, transfer: transfer, input: input, targetGas: gas, context: context)
+                }
+
+                it("runs SLOAD with exactly the gas left after charging the call transaction on every hard fork") {
+                    let key = H256(from: U256(from: 7))
+                    let list = [AccessListItem(address: address, storageKeys: [key])]
+                    let forks = HardFork.allCases
+                    // Columns: forks, gas limit, frame budget and calldata floor. Each limit is the base 21000,
+                    // the calldata, the list from Berlin, PUSH1 at 3 and SLOAD. Calldata costs 140 before Istanbul
+                    // and 36 from it. SLOAD costs 50, 200 from Tangerine and 800 on Istanbul. From Berlin the list
+                    // costs 4300 and leaves the slot warm at 100. Before Berlin the list is not charged.
+                    let eras: [([HardFork], UInt64, UInt64, UInt64)] = [
+                        (Array(forks.prefix(while: { $0 != .Tangerine })), 21193, 53, 0),
+                        (Array(forks.drop(while: { $0 != .Tangerine }).prefix(while: { $0 != .Istanbul })), 21343, 203, 0),
+                        ([.Istanbul], 21839, 803, 0),
+                        (Array(forks.drop(while: { $0 != .Berlin }).prefix(while: { $0 != .Prague })), 25439, 103, 0),
+                        (Array(forks.drop(while: { $0 != .Prague })), 25439, 103, 21090),
+                    ]
+
+                    expect(eras.flatMap { $0.0 }).to(equal(forks))
+                    expect(eras[0].0.last).to(equal(.Homestead))
+                    expect(eras[1].0.last).to(equal(.Constantinople))
+                    expect(eras[3].0.last).to(equal(.Cancun))
+
+                    let cost = GasCost.callTransactionCost(data: input, accessList: list, authorizationCount: 0)
+                    for (group, limit, budget, floor) in eras {
+                        for fork in group {
+                            let detail = "fork \(fork)"
+                            let backend = MockBackend()
+                            backend.codes[address] = [Opcode.PUSH1.rawValue, 7, Opcode.SLOAD.rawValue]
+                            backend.storages[address] = [key: .MAX]
+
+                            let state = MemoryState(gasLimit: limit, backend: backend, hardFork: fork)
+                            let executor = Executor(state: state)
+                            let charge = state.metadata.recordTransaction(cost: cost)
+                            expect(charge).to(beSuccess(), description: detail)
+                            expect(state.metadata.gasometer.floorGas).to(equal(floor), description: detail)
+                            executor.warmAddressesAndStorage(caller: caller, address: address, accessList: list)
+
+                            guard case .Trap(let frame) = call(executor, to: address, value: 0, gas: limit) else {
+                                fail("Expected a prepared frame on \(fork)")
+                                continue
+                            }
+                            let machine = frame.inner.machine
+                            expect(machine.gas.remaining).to(equal(budget), description: detail)
+                            expect(state.parent?.metadata.gasometer.remaining).to(equal(0), description: detail)
+
+                            machine.evalLoop()
+
+                            expect(machine.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                            expect(machine.stack.data).to(equal([.MAX]), description: detail)
+                            expect(machine.gas.remaining).to(equal(0), description: detail)
+                            state.exitDiscard()
+                            expect(state.metadata.gasometer.floorGas).to(equal(floor), description: detail)
+                            expect(executor.usedGas()).to(equal(limit), description: detail)
+                        }
+                    }
+                }
+
+                it("requires the limit to cover the calldata floor but takes only the intrinsic gas from the budget") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+                    let cost = GasCost.callTransactionCost(data: input, accessList: [], authorizationCount: 0)
+
+                    // Calldata `aa 00 bb` costs 21036 and has a floor of 21090.
+                    for fork in forks {
+                        let detail = "fork \(fork)"
+                        let short = MemoryState(gasLimit: 21089, backend: MockBackend(), hardFork: fork)
+                        let rejected = short.metadata.recordTransaction(cost: cost)
+                        expect(rejected).to(beFailure(equal(.OutOfGas)), description: detail)
+                        expect(short.metadata.gasometer.remaining).to(equal(21089), description: detail)
+
+                        let backend = MockBackend()
+                        backend.codes[address] = [Opcode.STOP.rawValue]
+
+                        let state = MemoryState(gasLimit: 21090, backend: backend, hardFork: fork)
+                        let executor = Executor(state: state)
+                        let charge = state.metadata.recordTransaction(cost: cost)
+                        expect(charge).to(beSuccess(), description: detail)
+                        expect(state.metadata.gasometer.floorGas).to(equal(21090), description: detail)
+                        executor.warmAddressesAndStorage(caller: caller, address: address, accessList: [])
+
+                        guard case .Trap(let frame) = call(executor, to: address, value: 0, gas: 21090) else {
+                            fail("Expected a prepared frame on \(fork)")
+                            continue
+                        }
+                        expect(frame.inner.machine.gas.remaining).to(equal(54), description: detail)
+                        expect(state.parent?.metadata.gasometer.remaining).to(equal(0), description: detail)
+
+                        expect(state.metadata.gasometer.floorGas).to(equal(0), description: detail)
+                        expect(state.parent?.metadata.gasometer.floorGas).to(equal(21090), description: detail)
+                        state.exitRevert()
+                        expect(state.metadata.gasometer.floorGas).to(equal(21090), description: detail)
+                        expect(executor.usedGas()).to(equal(21090), description: detail)
+                        expect(state.metadata.gasometer.remaining).to(equal(54), description: detail)
+                    }
+                }
+
+                it("charges every authorization and caps the first entry's refund only after execution") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+                    let entry = Authorization(authority: address, address: delegate, nonce: 0, isValid: true)
+                    // The duplicate fails the nonce check. Only a nonempty authority earns the first refund.
+                    // Base 21000 + calldata 36 + 25000 per entry leave 100 for execution.
+                    // A single entry limits the refund to 46036 / 5 = 9207. Two allow the full 12500.
+                    let cases: [(list: [Authorization], balance: U256, limit: UInt64, refund: Int64, payable: UInt64)] = [
+                        ([entry, entry], .ZERO, 71136, 0, 71036),
+                        ([entry, entry], U256(from: 1), 71136, 12500, 58536),
+                        ([entry], U256(from: 1), 46136, 12500, 36829),
+                    ]
+
+                    for fork in forks {
+                        for item in cases {
+                            let detail = "fork \(fork), balance \(item.balance), entries \(item.list.count)"
+                            let backend = MockBackend()
+                            backend.accounts[address] = .init(balance: item.balance, nonce: 0)
+                            backend.codes[delegate] = [Opcode.STOP.rawValue]
+
+                            let state = MemoryState(gasLimit: item.limit, backend: backend, hardFork: fork)
+                            let executor = Executor(state: state)
+                            let cost = GasCost.callTransactionCost(data: input, accessList: [], authorizationCount: UInt64(item.list.count))
+                            let charge = state.metadata.recordTransaction(cost: cost)
+                            expect(charge).to(beSuccess(), description: detail)
+                            expect(state.metadata.gasometer.floorGas).to(equal(21090), description: detail)
+
+                            _ = state.incNonce(address: caller)
+                            executor.warmAddressesAndStorage(caller: caller, address: address, accessList: [])
+                            executor.authorizedAccounts(item.list)
+
+                            expect(state.metadata.gasometer.refunded).to(equal(item.refund), description: detail)
+                            expect(backend.existsRequests).to(beEmpty(), description: detail)
+
+                            guard case .Trap(let frame) = call(executor, to: address, value: 0, gas: item.limit) else {
+                                fail("Expected a delegated call frame on \(detail)")
+                                continue
+                            }
+
+                            expect(frame.inner.machine.code).to(equal([Opcode.STOP.rawValue]), description: detail)
+                            expect(frame.inner.machine.gas.remaining).to(equal(100), description: detail)
+                            expect(state.metadata.gasometer.refunded).to(equal(0), description: detail)
+                            expect(state.parent?.metadata.gasometer.refunded).to(equal(item.refund), description: detail)
+
+                            state.exitRevert()
+                            expect(state.metadata.gasometer.remaining).to(equal(100), description: detail)
+                            expect(executor.usedGas()).to(equal(item.payable), description: detail)
+                            expect(state.metadata.gasometer.refunded).to(equal(item.refund), description: detail)
+                            expect(state.basic(address: address).nonce).to(equal(1), description: detail)
+                            expect(state.code(address: address)).to(equal(marker), description: detail)
+                        }
+                    }
                 }
 
                 it("reserves the available gas, transfers value and leaves the prepared machine unstarted") {

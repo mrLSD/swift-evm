@@ -50,6 +50,26 @@ public final class Executor {
         return !hardFork.isSpuriousDragon() || !state.isEmpty(address: address)
     }
 
+    /// Records the intrinsic gas of a contract-creation transaction before warming its access list.
+    /// The caller validates the initcode size before this step (EIP-3860). This charge applies at
+    /// transaction entry only. CREATE and CREATE2 instructions pay their own opcode costs.
+    ///
+    /// - Returns: `.failure(.OutOfGas)` if the budget or calldata floor check fails.
+    func recordCreateTransactionCost(initCode: [UInt8], accessList: [AccessListItem]) -> Result<Void, Machine.ExitError> {
+        let cost = GasCost.createTransactionCost(data: initCode, accessList: accessList)
+        return state.metadata.recordTransaction(cost: cost)
+    }
+
+    /// Gas payable for the transaction once the top-level frame has closed.
+    /// Cap the refund on a snapshot so reading the result preserves the root's refund counter.
+    /// The EIP-7623 floor applies after the refund and never reduces the gas available to a frame.
+    func usedGas() -> UInt64 {
+        var gasometer = state.metadata.gasometer
+        gasometer.setFinalRefund(isLondon: hardFork.isLondon())
+        // The capped refund is nonnegative and cannot exceed the gas spent.
+        return max(gasometer.spent - UInt64(gasometer.refunded), gasometer.floorGas)
+    }
+
     /// Warms the transaction sender, destination and access-list addresses and storage slots from Berlin
     /// (EIP-2929 and EIP-2930). From Shanghai, the block's coinbase also starts warm (EIP-3651).
     /// Entries are recorded in the current substate so child calls inherit them.

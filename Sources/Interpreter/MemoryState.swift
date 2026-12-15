@@ -113,6 +113,17 @@ public class MemoryState {
             gasometer.recordStipend(stipend: other.gasometer.remaining)
         }
 
+        /// Charges a top-level message call or creation once, before the first frame is prepared.
+        /// The root's hard fork selects the prices. From Prague the gasometer retains the calldata
+        /// floor for settlement after refunds. Only the intrinsic cost reduces the execution budget.
+        ///
+        /// - Parameter cost: The transaction's byte and list counts, with its authorization count or initcode cost.
+        /// - Returns: `.failure(.OutOfGas)` if the limit cannot cover the floor or the remaining gas
+        ///   cannot cover the intrinsic cost. On failure the gasometer and access journal are unchanged.
+        mutating func recordTransaction(cost: TransactionCost) -> Result<Void, Machine.ExitError> {
+            gasometer.recordTransaction(cost: cost, hardFork: hardFork)
+        }
+
         /// Reserves the execution gas budget for a top-level call.
         ///
         /// Caps the requested limit at the remaining gas and deducts the reserved amount from the
