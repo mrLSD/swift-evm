@@ -17,6 +17,7 @@ class TestHandler: InterpreterHandler {
     var warmStorageRequests: [MemoryState.Storage] = []
     var isColdRequests: [H160] = []
     var warmTargetRequests: [H160] = []
+    var balanceRequests: [H160] = []
     var codes: [H160: [UInt8]] = [:]
     var codeRequests: [H160] = []
     var codeHashes: [H160: H256] = [:]
@@ -75,6 +76,7 @@ class TestHandler: InterpreterHandler {
     }
 
     func balance(address: H160) -> U256 {
+        balanceRequests.append(address)
         switch address {
         case Self.address1:
             return U256(from: 5)

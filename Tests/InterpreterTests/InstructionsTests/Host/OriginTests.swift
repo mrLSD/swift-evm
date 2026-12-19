@@ -28,21 +28,25 @@ final class InstructionOriginSpec: QuickSpec {
                 expect(m.gas.remaining).to(equal(10))
             }
 
-            it("Successful execution") {
-                let context = Machine.Context(targetAddress: TestHandler.address1,
+            it("zero-extends the transaction origin independently of the caller and target") {
+                let context = Machine.Context(targetAddress: TestHandler.address3,
                                               callerAddress: TestHandler.address2,
                                               callValue: U256.ZERO)
-                let m = TestMachine.machine(opcode: Opcode.ORIGIN, gasLimit: 10, context: context, hardFork: .Prague)
+                // TestHandler.address1 occupies only the low 160 bits of the stack word.
+                let origin = U256(l0: 0xc11a_1702_db4e_5001, l1: 0xa6d9_67db_d760_9346, h0: 0x9a64_02ee, h1: 0)
+                let budgets: [(UInt64, UInt64)] = [(2, 0), (10, 8)]
+                for fork in HardFork.allCases {
+                    for (budget, remaining) in budgets {
+                        let m = TestMachine.machine(opcode: .ORIGIN, gasLimit: budget, context: context, hardFork: fork)
+                        let detail = "fork \(fork), gas \(budget)"
 
-                m.evalLoop()
+                        m.evalLoop()
 
-                expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-
-                let result = try! m.stack.popH256().get().toH160()
-                expect(result).to(equal(TestHandler.address1))
-
-                expect(m.stack.length).to(equal(0))
-                expect(m.gas.remaining).to(equal(8))
+                        expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                        expect(m.stack.data).to(equal([origin]), description: detail)
+                        expect(m.gas.remaining).to(equal(remaining), description: detail)
+                    }
+                }
             }
         }
     }

@@ -6,6 +6,17 @@ import Quick
 class InstructionBalanceSpec: QuickSpec {
     override class func spec() {
         describe("Instruction BALANCE") {
+            let forks = HardFork.allCases
+            let tangerine = forks.drop(while: { $0 != .Tangerine })
+            let istanbul = tangerine.drop(while: { $0 != .Istanbul })
+            let berlin = istanbul.drop(while: { $0 != .Berlin })
+            let eras: [(forks: ArraySlice<HardFork>, first: UInt64, repeated: UInt64, tracksAccess: Bool)] = [
+                (forks.prefix(while: { $0 != .Tangerine }), 20, 20, false),
+                (tangerine.prefix(while: { $0 != .Istanbul }), 400, 400, false),
+                (istanbul.prefix(while: { $0 != .Berlin }), 700, 700, false),
+                (berlin, 2600, 100, true)
+            ]
+
             it("with OutOfGas result") {
                 let m = TestMachine.machine(opcode: Opcode.BALANCE, gasLimit: 1)
                 let val1 = U256.fromBigEndian(from: H256(from: TestHandler.address1).BYTES)
@@ -77,7 +88,7 @@ class InstructionBalanceSpec: QuickSpec {
                 let roles: [(name: String, address: H160, balance: UInt64)] = [
                     ("executing account", TestHandler.address1, 5), ("caller", caller, 0), ("coinbase", TestHandler.address2, 10), ("precompile", precompile, 0)
                 ]
-                for fork in HardFork.allCases.drop(while: { $0 != .Berlin }) {
+                for fork in berlin {
                     for role in roles {
                         for warm in [false, true] {
                             let m = TestMachine.machine(opcode: .BALANCE, gasLimit: warm ? 100 : 2600, context: context, hardFork: fork)
@@ -95,6 +106,48 @@ class InstructionBalanceSpec: QuickSpec {
                             expect(m.gas.remaining).to(equal(0), description: detail)
                             expect(handler.isColdRequests).to(equal([role.address]), description: detail)
                             expect(handler.warmTargetRequests).to(equal(warm ? [] : [role.address]), description: detail)
+                        }
+                    }
+                }
+            }
+
+            it("uses only the low 160 bits for pricing and balance reads at the exact gas boundary") {
+                expect(eras.compactMap { $0.forks.first }).to(equal([.Frontier, .Tangerine, .Istanbul, .Berlin]))
+                expect(eras.dropLast().compactMap { $0.forks.last }).to(equal([.Homestead, .Constantinople, .Istanbul]))
+
+                // Masking must select the second account (10), even though the origin holds 5.
+                let address = TestHandler.address2
+                let word = U256(l0: 0xc11a_1702_db4e_5002, l1: 0xa6d9_67db_d760_9346,
+                                h0: 0xfeed_beef_9a64_02ee, h1: .max)
+                for (forks, firstCost, repeatCost, tracksAccess) in eras {
+                    for fork in forks {
+                        for warm in tracksAccess ? [false, true] : [false] {
+                            let cost = warm ? repeatCost : firstCost
+                            for budget in [cost - 1, cost] {
+                                let m = TestMachine.machine(opcodes: [.BALANCE], gasLimit: budget, memoryLimit: 0, hardFork: fork)
+                                let handler = m.handler as! TestHandler
+                                if warm {
+                                    handler.accessedAddresses.insert(address)
+                                }
+                                let detail = "fork \(fork), warm \(warm), gas \(budget)"
+                                m.stackPush(value: word)
+
+                                m.evalLoop()
+
+                                expect(handler.isColdRequests).to(equal(tracksAccess ? [address] : []), description: detail)
+                                expect(handler.warmTargetRequests).to(equal(tracksAccess && !warm ? [address] : []), description: detail)
+                                if budget == cost {
+                                    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                                    expect(handler.balanceRequests).to(equal([address]), description: detail)
+                                    expect(m.stack.data).to(equal([U256(from: 10)]), description: detail)
+                                    expect(m.gas.remaining).to(equal(0), description: detail)
+                                } else {
+                                    expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))), description: detail)
+                                    expect(handler.balanceRequests).to(beEmpty(), description: detail)
+                                    expect(m.stack.data).to(beEmpty(), description: detail)
+                                    expect(m.gas.remaining).to(equal(budget), description: detail)
+                                }
+                            }
                         }
                     }
                 }
@@ -156,15 +209,6 @@ class InstructionBalanceSpec: QuickSpec {
 
             it("charges the active tariff on the first and repeated account access") {
                 let address = U256(from: H256(from: TestHandler.address1))
-                let forks = HardFork.allCases
-                let tangerine = forks.drop(while: { $0 != .Tangerine })
-                let istanbul = tangerine.drop(while: { $0 != .Istanbul })
-                let eras: [(ArraySlice<HardFork>, UInt64, UInt64, Bool)] = [
-                    (forks.prefix(while: { $0 != .Tangerine }), 20, 20, false),
-                    (tangerine.prefix(while: { $0 != .Istanbul }), 400, 400, false),
-                    (istanbul.prefix(while: { $0 != .Berlin }), 700, 700, false),
-                    (istanbul.drop(while: { $0 != .Berlin }), 2600, 100, true)
-                ]
                 for (era, firstCost, repeatCost, tracksAccess) in eras {
                     for fork in era {
                         let m = TestMachine.machine(opcodes: [.BALANCE, .POP, .BALANCE], gasLimit: 3000, memoryLimit: 0, hardFork: fork)
