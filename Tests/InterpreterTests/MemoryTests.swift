@@ -15,7 +15,11 @@ final class FailingAllocationMemory: Memory {
 
     override func reallocateBuffer(_ buffer: UnsafeMutableRawPointer, byteCount: Int) -> UnsafeMutableRawPointer? {
         allocationSizes.append(byteCount)
-        return failAllocations ? nil : super.reallocateBuffer(buffer, byteCount: byteCount)
+        guard !failAllocations else { return nil }
+        let resized = super.reallocateBuffer(buffer, byteCount: byteCount)
+        // Make missing zero-fill observable even when realloc returns fresh zeroed pages.
+        resized?.advanced(by: effectiveLength).initializeMemory(as: UInt8.self, repeating: 0xAA, count: byteCount - effectiveLength)
+        return resized
     }
 }
 #endif
@@ -186,16 +190,34 @@ final class InterpreterMemorySpec: QuickSpec {
                     expect(memory.get(offset: 0, size: 1)).to(equal([0]))
 
                     memory.failAllocations = false
-                    expect(memory.set(offset: 0, value: [0xAB], size: 1)).to(beSuccess())
+                    let original = [UInt8](1 ... 32)
+                    let write = memory.set(offset: 0, value: original, size: original.count)
+                    expect(write).to(beSuccess())
                     memory.failAllocations = true
                     expect(memory.resize(end: 33)).to(beFalse())
                     expect(memory.effectiveLength).to(equal(32))
-                    expect(memory.get(offset: 0, size: 33)).to(equal([0xAB] + [UInt8](repeating: 0, count: 32)))
+                    expect(memory.get(offset: 0, size: 33)).to(equal(original + [0]))
 
                     memory.failAllocations = false
-                    expect(memory.resize(end: 33)).to(beTrue())
+                    let retried = memory.resize(end: 33)
+                    expect(retried).to(beTrue())
                     expect(memory.effectiveLength).to(equal(64))
-                    expect(memory.get(offset: 0, size: 64)).to(equal([0xAB] + [UInt8](repeating: 0, count: 63)))
+                    expect(memory.get(offset: 0, size: 64)).to(equal(original + [UInt8](repeating: 0, count: 32)))
+                    expect(memory.allocationSizes).to(equal([32, 32, 64, 64]))
+                }
+
+                it("clears the entire extension when it is larger than the original allocation") {
+                    let memory = FailingAllocationMemory(limit: .max)
+                    let original = [UInt8](1 ... 32)
+                    let write = memory.set(offset: 0, value: original, size: original.count)
+                    expect(write).to(beSuccess())
+
+                    let resized = memory.resize(end: 65)
+
+                    expect(resized).to(beTrue())
+                    expect(memory.effectiveLength).to(equal(96))
+                    expect(memory.allocationSizes).to(equal([32, 96]))
+                    expect(memory.get(offset: 0, size: 96)).to(equal(original + [UInt8](repeating: 0, count: 64)))
                 }
 
                 it("propagates write and copy allocation failures without modifying existing bytes") {
