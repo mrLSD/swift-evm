@@ -214,9 +214,9 @@ enum TestMachine {
         Machine(data: data, code: code.map(\.rawValue), gasLimit: gasLimit, memoryLimit: memoryLimit, context: defaultContext(), handler: TestHandler(), hardFork: hardFork)
     }
 
-    /// Init Machine with predefined code with raw data
-    static func machine(rawCode code: [UInt8], gasLimit: UInt64) -> Machine {
-        Machine(data: [], code: code, gasLimit: gasLimit, memoryLimit: .max, context: defaultContext(), handler: TestHandler(), hardFork: .Prague)
+    /// Creates a machine from raw bytecode, including PUSH data and unknown opcodes.
+    static func machine(rawCode code: [UInt8], gasLimit: UInt64, hardFork: HardFork = .Prague) -> Machine {
+        Machine(data: [], code: code, gasLimit: gasLimit, memoryLimit: .max, context: defaultContext(), handler: TestHandler(), hardFork: hardFork)
     }
 
     static func machineWithContext(opcode: Opcode, gasLimit: UInt64, context: Machine.Context) -> Machine {

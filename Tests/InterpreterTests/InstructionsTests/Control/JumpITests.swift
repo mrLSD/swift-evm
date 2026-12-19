@@ -17,6 +17,40 @@ final class InstructionJumpiSpec: QuickSpec {
                 expect(m.gas.remaining).to(equal(3))
             }
 
+            it("takes the jump for nonzero conditions across the full word") {
+                let conditions: [U256] = [U256(from: 2), U256(from: [0, 0, 0, 1 << 63]), .MAX]
+                for fork in HardFork.allCases {
+                    for condition in conditions {
+                        let m = TestMachine.machine(opcodes: [.JUMPI, .STOP, .JUMPDEST, .PC], gasLimit: 20, hardFork: fork)
+                        m.stackPush(value: condition)
+                        m.stackPush(value: U256(from: 2))
+                        let detail = "fork=\(fork), condition=\(condition)"
+
+                        m.evalLoop()
+
+                        expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                        expect(m.pc).to(equal(4), description: detail)
+                        expect(m.stack.data).to(equal([U256(from: 3)]), description: detail)
+                        expect(m.gas.remaining).to(equal(7), description: detail)
+                    }
+                }
+            }
+
+            it("falls through on zero even when the target is an in-bounds STOP") {
+                for fork in HardFork.allCases {
+                    let m = TestMachine.machine(opcodes: [.JUMPI, .PC, .STOP], gasLimit: 20, hardFork: fork)
+                    m.stackPush(value: .ZERO)
+                    m.stackPush(value: U256(from: 2))
+
+                    m.evalLoop()
+
+                    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: "fork=\(fork)")
+                    expect(m.pc).to(equal(2))
+                    expect(m.stack.data).to(equal([U256(from: 1)]))
+                    expect(m.gas.remaining).to(equal(8))
+                }
+            }
+
             it("zero value") {
                 let m = TestMachine.machine(rawCode: [Opcode.PUSH1.rawValue, 0x0, Opcode.PUSH1.rawValue, 0x6, Opcode.JUMPI.rawValue, Opcode.JUMPDEST.rawValue, Opcode.JUMPDEST.rawValue, Opcode.JUMPDEST.rawValue], gasLimit: 21)
 
@@ -37,6 +71,23 @@ final class InstructionJumpiSpec: QuickSpec {
                 expect(m.pc).to(equal(4))
                 expect(m.stack.length).to(equal(0))
                 expect(m.gas.remaining).to(equal(4))
+            }
+
+            it("rejects a JUMPDEST byte used as PUSH1 data when the jump is taken") {
+                // Offset 2 contains 0x5b, but only offset 3 starts a JUMPDEST instruction.
+                for fork in HardFork.allCases {
+                    let m = TestMachine.machine(opcodes: [.JUMPI, .PUSH1, .JUMPDEST, .JUMPDEST], gasLimit: 20, hardFork: fork)
+                    m.stackPush(value: U256(from: 1))
+                    m.stackPush(value: U256(from: 2))
+
+                    m.evalLoop()
+
+                    let detail = "fork \(fork)"
+                    expect(m.machineStatus).to(equal(.Exit(.Error(.InvalidJump))), description: detail)
+                    expect(m.pc).to(equal(0), description: detail)
+                    expect(m.stack.length).to(equal(0), description: detail)
+                    expect(m.gas.remaining).to(equal(10), description: detail)
+                }
             }
 
             it("Invalid JUMPI to non JUMPDEST opcode") {
