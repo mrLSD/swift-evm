@@ -437,23 +437,34 @@ final class InterpreterMachineTestsSpec: QuickSpec {
             }
 
             it("rejects huge jump destinations only when the jump is taken") {
-                let targets: [U256] = [U256(from: UInt64(Int.max)), U256(from: UInt64(Int.max) + 1), U256(from: [0, 1, 0, 0]), U256(from: [0, 0, 1, 0]), U256(from: [0, 0, 0, 1]), .MAX]
-                for target in targets {
-                    for opcode in [Opcode.JUMP, .JUMPI] {
-                        for condition in [U256.ZERO, U256(from: 1)] {
-                            let m = TestMachine.machine(opcode: opcode, gasLimit: 10)
-                            if opcode == .JUMPI {
+                let targets: [U256] = [
+                    U256(from: UInt64(Int.max)), U256(from: UInt64(Int.max) + 1),
+                    U256(from: [0, 1, 0, 0]), U256(from: [0, 0, 1, 0]), U256(from: [0, 0, 0, 1]), .MAX,
+                    // Truncating these targets to 63 or 64 bits would land on the JUMPDEST at offset 2.
+                    U256(from: 0x8000_0000_0000_0002), U256(from: [2, 1, 0, 0]),
+                    U256(from: [2, 0, 1, 0]), U256(from: [2, 0, 0, 1]), U256(from: [2, 0, 0, 1 << 63]),
+                ]
+                let cases: [(opcode: Opcode, condition: U256?, status: Machine.MachineStatus, pc: Int, gas: UInt64)] = [
+                    (.JUMP, nil, .Exit(.Error(.InvalidJump)), 0, 12),
+                    (.JUMPI, U256(from: 1), .Exit(.Error(.InvalidJump)), 0, 10),
+                    (.JUMPI, .ZERO, .Exit(.Success(.Stop)), 1, 10),
+                ]
+                for fork in HardFork.allCases {
+                    for target in targets {
+                        for test in cases {
+                            let m = TestMachine.machine(opcodes: [test.opcode, .STOP, .JUMPDEST], gasLimit: 20, hardFork: fork)
+                            if let condition = test.condition {
                                 m.stackPush(value: condition)
                             }
                             m.stackPush(value: target)
+                            let detail = "fork=\(fork), opcode=\(test.opcode), target=\(target), condition=\(String(describing: test.condition))"
 
                             m.evalLoop()
 
-                            let expected: Machine.MachineStatus = opcode == .JUMPI && condition.isZero
-                                ? .Exit(.Success(.Stop)) : .Exit(.Error(.InvalidJump))
-                            expect(m.machineStatus).to(equal(expected), description: "opcode=\(opcode), target=\(target), condition=\(condition)")
-                            expect(m.gas.remaining).to(equal(opcode == .JUMP ? 2 : 0))
-                            expect(m.stack.length).to(equal(0))
+                            expect(m.machineStatus).to(equal(test.status), description: detail)
+                            expect(m.pc).to(equal(test.pc), description: detail)
+                            expect(m.gas.remaining).to(equal(test.gas), description: detail)
+                            expect(m.stack.length).to(equal(0), description: detail)
                         }
                     }
                 }
