@@ -14,6 +14,23 @@ final class InstructionSgtSpec: QuickSpec {
 
     override class func spec() {
         describe("Instruction SGT") {
+            it("compares the signed minimum, minus one, zero and signed maximum in both orders") {
+                let minimum = U256(from: [0, 0, 0, 0x8000_0000_0000_0000])
+                let minusOne = U256.MAX
+                let maximum = U256(from: [.max, .max, .max, 0x7FFF_FFFF_FFFF_FFFF])
+                let cases: [(lhs: U256, rhs: U256, result: UInt64)] = [
+                    (minimum, minimum, 0), (minimum, minusOne, 0), (minimum, .ZERO, 0), (minimum, maximum, 0),
+                    (minusOne, minimum, 1), (minusOne, minusOne, 0), (minusOne, .ZERO, 0), (minusOne, maximum, 0),
+                    (.ZERO, minimum, 1), (.ZERO, minusOne, 1), (.ZERO, .ZERO, 0), (.ZERO, maximum, 0),
+                    (maximum, minimum, 1), (maximum, minusOne, 1), (maximum, .ZERO, 1), (maximum, maximum, 0),
+                ]
+                for fork in HardFork.allCases {
+                    for (lhs, rhs, result) in cases {
+                        expectBinaryOpcode(.SGT, lhs, rhs, result: U256(from: result), gas: 3, fork: fork)
+                    }
+                }
+            }
+
             it("3 > 2") {
                 let m = Self.machine
 

@@ -45,6 +45,40 @@ final class InstructionSarSpec: QuickSpec {
                 expect(m.stack.length).to(equal(0))
             }
 
+            it("shifts right across limb boundaries with sign extension") {
+                let highBit: UInt64 = 0x8000_0000_0000_0000
+                let one = U256(from: 1)
+                let signBit = U256(from: [0, 0, 0, highBit])
+                let cases: [(shift: U256, fromOne: U256, fromMax: U256, fromSignBit: U256)] = [
+                    (.ZERO, one, .MAX, signBit),
+                    (one, .ZERO, .MAX, .init(from: [0, 0, 0, 0xC000_0000_0000_0000])),
+                    (.init(from: 63), .ZERO, .MAX, .init(from: [0, 0, 0, .max])),
+                    (.init(from: 64), .ZERO, .MAX, .init(from: [0, 0, highBit, .max])),
+                    (.init(from: 65), .ZERO, .MAX, .init(from: [0, 0, 0xC000_0000_0000_0000, .max])),
+                    (.init(from: 127), .ZERO, .MAX, .init(from: [0, 0, .max, .max])),
+                    (.init(from: 128), .ZERO, .MAX, .init(from: [0, highBit, .max, .max])),
+                    (.init(from: 129), .ZERO, .MAX, .init(from: [0, 0xC000_0000_0000_0000, .max, .max])),
+                    (.init(from: 191), .ZERO, .MAX, .init(from: [0, .max, .max, .max])),
+                    (.init(from: 192), .ZERO, .MAX, .init(from: [highBit, .max, .max, .max])),
+                    (.init(from: 193), .ZERO, .MAX, .init(from: [0xC000_0000_0000_0000, .max, .max, .max])),
+                    (.init(from: 255), .ZERO, .MAX, .MAX),
+                    (.init(from: 256), .ZERO, .MAX, .MAX),
+                    (.init(from: [0, 1, 0, 0]), .ZERO, .MAX, .MAX),
+                    (.init(from: [0, 0, 1, 0]), .ZERO, .MAX, .MAX),
+                    (.init(from: [0, 0, 0, 1]), .ZERO, .MAX, .MAX),
+                    (.MAX, .ZERO, .MAX, .MAX),
+                ]
+                let forks = HardFork.allCases.drop(while: { $0 != .Constantinople })
+                expect(forks.first).to(equal(.Constantinople))
+                for fork in forks {
+                    for row in cases {
+                        expectBinaryOpcode(.SAR, row.shift, one, result: row.fromOne, gas: 3, fork: fork)
+                        expectBinaryOpcode(.SAR, row.shift, .MAX, result: row.fromMax, gas: 3, fork: fork)
+                        expectBinaryOpcode(.SAR, row.shift, signBit, result: row.fromSignBit, gas: 3, fork: fork)
+                    }
+                }
+            }
+
             it("a >>> b") {
                 let m = Self.machine
 

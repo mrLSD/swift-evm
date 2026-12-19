@@ -45,6 +45,40 @@ final class InstructionShlSpec: QuickSpec {
                 expect(m.stack.length).to(equal(0))
             }
 
+            it("shifts left across limb boundaries and discards bits beyond the word") {
+                let highBit: UInt64 = 0x8000_0000_0000_0000
+                let one = U256(from: 1)
+                let signBit = U256(from: [0, 0, 0, highBit])
+                let cases: [(shift: U256, fromOne: U256, fromMax: U256, fromSignBit: U256)] = [
+                    (.ZERO, one, .MAX, signBit),
+                    (one, .init(from: 2), .init(from: [0xFFFF_FFFF_FFFF_FFFE, .max, .max, .max]), .ZERO),
+                    (.init(from: 63), .init(from: highBit), .init(from: [highBit, .max, .max, .max]), .ZERO),
+                    (.init(from: 64), .init(from: [0, 1, 0, 0]), .init(from: [0, .max, .max, .max]), .ZERO),
+                    (.init(from: 65), .init(from: [0, 2, 0, 0]), .init(from: [0, 0xFFFF_FFFF_FFFF_FFFE, .max, .max]), .ZERO),
+                    (.init(from: 127), .init(from: [0, highBit, 0, 0]), .init(from: [0, highBit, .max, .max]), .ZERO),
+                    (.init(from: 128), .init(from: [0, 0, 1, 0]), .init(from: [0, 0, .max, .max]), .ZERO),
+                    (.init(from: 129), .init(from: [0, 0, 2, 0]), .init(from: [0, 0, 0xFFFF_FFFF_FFFF_FFFE, .max]), .ZERO),
+                    (.init(from: 191), .init(from: [0, 0, highBit, 0]), .init(from: [0, 0, highBit, .max]), .ZERO),
+                    (.init(from: 192), .init(from: [0, 0, 0, 1]), .init(from: [0, 0, 0, .max]), .ZERO),
+                    (.init(from: 193), .init(from: [0, 0, 0, 2]), .init(from: [0, 0, 0, 0xFFFF_FFFF_FFFF_FFFE]), .ZERO),
+                    (.init(from: 255), signBit, signBit, .ZERO),
+                    (.init(from: 256), .ZERO, .ZERO, .ZERO),
+                    (.init(from: [0, 1, 0, 0]), .ZERO, .ZERO, .ZERO),
+                    (.init(from: [0, 0, 1, 0]), .ZERO, .ZERO, .ZERO),
+                    (.init(from: [0, 0, 0, 1]), .ZERO, .ZERO, .ZERO),
+                    (.MAX, .ZERO, .ZERO, .ZERO),
+                ]
+                let forks = HardFork.allCases.drop(while: { $0 != .Constantinople })
+                expect(forks.first).to(equal(.Constantinople))
+                for fork in forks {
+                    for row in cases {
+                        expectBinaryOpcode(.SHL, row.shift, one, result: row.fromOne, gas: 3, fork: fork)
+                        expectBinaryOpcode(.SHL, row.shift, .MAX, result: row.fromMax, gas: 3, fork: fork)
+                        expectBinaryOpcode(.SHL, row.shift, signBit, result: row.fromSignBit, gas: 3, fork: fork)
+                    }
+                }
+            }
+
             it("a << b") {
                 let m = Self.machine
 

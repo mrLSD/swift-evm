@@ -3,6 +3,7 @@
 
 import Foundation
 @testable import Interpreter
+import Nimble
 import PrimitiveTypes
 
 class TestHandler: InterpreterHandler {
@@ -232,6 +233,28 @@ enum TestMachine {
     static func machine(opcodes code: [Opcode], gasLimit: UInt64, context: Machine.Context, hardFork: HardFork) -> Machine {
         Machine(data: [], code: code.map(\.rawValue), gasLimit: gasLimit, memoryLimit: 32000, context: context, handler: TestHandler(), hardFork: hardFork)
     }
+}
+
+func expectBinaryOpcode(_ opcode: Opcode, _ first: U256, _ second: U256, result: U256, gas: UInt64, fork: HardFork) {
+    let m = TestMachine.machine(opcodes: [opcode], gasLimit: gas, memoryLimit: 0, hardFork: fork)
+    m.stackPush(value: second)
+    m.stackPush(value: first)
+
+    m.evalLoop()
+
+    let input = "\(opcode)(\(first), \(second)) on \(fork)"
+    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: input)
+    expect(m.stack.data).to(equal([result]), description: input)
+    expect(m.gas.remaining).to(equal(0), description: input)
+    expect(m.pc).to(equal(1), description: input)
+    #if TRACING
+    expect(m.trace.data.first?.opcode).to(equal(opcode), description: input)
+    expect(m.trace.data.first?.tracedGas?.used).to(equal(gas), description: input)
+    #if TRACE_STACK_INOUT
+    expect(m.trace.data.first?.stackOut).to(equal([first, second]), description: input)
+    expect(m.trace.data.first?.stackIn).to(equal([result]), description: input)
+    #endif
+    #endif
 }
 
 func withStandardErrorRedirected(to writeStream: FileHandle, action: () -> Void) {
