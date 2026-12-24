@@ -42,8 +42,8 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                     let cases: [(code: [UInt8], gas: UInt64, stack: [UInt64], status: Machine.MachineStatus)] = [
                         ([], 100, [], .Exit(.Success(.Stop))),
                         ([0x00], 100, [], .Exit(.Success(.Stop))),
-                        ([0xF3], 100, [3, 0], .Exit(.Success(.Return))),
-                        ([0xFD], 100, [3, 0], .Exit(.Revert)),
+                        ([0x52, 0xF3], 100, [3, 29, 0xABCDEF, 0], .Exit(.Success(.Return))),
+                        ([0x52, 0xFD], 100, [3, 29, 0xABCDEF, 0], .Exit(.Revert)),
                         ([0x0C], 100, [], .Exit(.Error(.InvalidOpcode(0x0C)))),
                         ([0x01], 100, [], .Exit(.Error(.StackUnderflow))),
                         ([0x58], 1, [], .Exit(.Error(.OutOfGas))),
@@ -54,9 +54,6 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                     for testCase in cases {
                         let handler = CountingHandler()
                         let m = Machine(data: [0xAB], code: testCase.code, gasLimit: testCase.gas, memoryLimit: 32, context: TestMachine.defaultContext(), handler: handler, hardFork: .Prague)
-                        if testCase.code == [0xF3] || testCase.code == [0xFD] {
-                            expect(m.memory.set(offset: 0, value: [0xAB, 0xCD, 0xEF], size: 3)).to(beSuccess())
-                        }
                         for value in testCase.stack { m.stackPush(value: U256(from: value)) }
                         m.evalLoop()
                         expect(m.machineStatus).to(equal(testCase.status), description: "code=\(testCase.code)")
@@ -239,8 +236,11 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                 }
 
                 it("honors explicit hiding and stack journal settings") {
-                    let m = TestMachine.machine(opcode: .STOP, gasLimit: 10)
-                    expect(m.memory.set(offset: 0, value: [0xAB], size: 1)).to(beSuccess())
+                    let m = TestMachine.machine(opcodes: [.MSTORE8, .STOP], gasLimit: 10)
+                    m.stackPush(value: U256(from: 0xAB))
+                    m.stackPush(value: .ZERO)
+                    m.step()
+                    expect(m.gas.remaining).to(equal(4))
                     m.stackPush(value: U256(from: 7))
                     _ = m.stackPop()
                     for hidden in [false, true] {
@@ -464,21 +464,25 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                 for opcode in [Opcode.MLOAD, .MSTORE] {
                     for initialized in [false, true] {
                         let memory = FailingAllocationMemory(limit: .max)
-                        if initialized {
-                            expect(memory.set(offset: 0, value: [0xAB], size: 1)).to(beSuccess())
-                        }
-                        memory.failAllocations = true
+                        let code = initialized ? [Opcode.MSTORE8.rawValue, opcode.rawValue] : [opcode.rawValue]
                         let m = Machine(
-                            data: [], code: [opcode.rawValue], gasLimit: 100, memory: memory,
+                            data: [], code: code, gasLimit: 100, memory: memory,
                             context: TestMachine.defaultContext(), handler: TestHandler(), hardFork: .Prague
                         )
+                        if initialized {
+                            m.stackPush(value: U256(from: 0xAB))
+                            m.stackPush(value: .ZERO)
+                            m.step()
+                            expect(m.gas.remaining).to(equal(94))
+                        }
+                        memory.failAllocations = true
                         if opcode == .MSTORE { m.stackPush(value: U256(from: 0xCD)) }
                         m.stackPush(value: U256(from: 32))
                         let original = m.stack.data
                         m.evalLoop()
 
                         expect(m.machineStatus).to(equal(.Exit(.Fatal(.ReadMemory))))
-                        expect(m.gas.remaining).to(equal(91))
+                        expect(m.gas.remaining).to(equal(initialized ? 88 : 91))
                         expect(m.gas.memoryGas.numWords).to(equal(2))
                         expect(m.memory.effectiveLength).to(equal(initialized ? 32 : 0))
                         expect(m.memory.get(offset: 0, size: 1)).to(equal([initialized ? 0xAB : 0]))
@@ -492,7 +496,7 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                         m.evalLoop()
                         expect(m.machineStatus).to(equal(.Exit(.Fatal(.ReadMemory))))
                         expect(m.pc).to(equal(pc))
-                        expect(m.gas.remaining).to(equal(91))
+                        expect(m.gas.remaining).to(equal(initialized ? 88 : 91))
                         expect(memory.allocationSizes).to(equal(initialized ? [32, 64] : [64]))
                     }
                 }
@@ -584,15 +588,15 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Error(.StackUnderflow))))
             }
 
-            it("stackPeek failure with StackUnderflow") {
+            it("stackPush failure with StackOverflow") {
                 let m = TestMachine.machine(opcodes: [], gasLimit: 1)
                 for _ in 0 ..< 1024 {
                     m.stackPush(value: U256(from: 1))
                     expect(m.machineStatus).to(equal(.NotStarted))
-                    expect(m.machineStatus).to(equal(.NotStarted))
                 }
                 m.stackPush(value: U256(from: 1))
                 expect(m.machineStatus).to(equal(.Exit(.Error(.StackOverflow))))
+                expect(m.stack.length).to(equal(1024))
             }
 
             it("resizeMemoryAndRecordGas early-returns true for size == 0") {

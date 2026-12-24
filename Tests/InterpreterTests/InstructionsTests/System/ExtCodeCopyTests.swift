@@ -348,16 +348,23 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                 expect((m.handler as! TestHandler).codeRequests).to(beEmpty())
             }
 
-            it("rejects overflowing memory gas even with the maximum gas budget") {
+            it("rejects Int.max bytes before allocation even with the maximum gas budget") {
                 let m = TestMachine.machine(opcode: .EXTCODECOPY, gasLimit: UInt64.max)
                 Self.pushExtCodeArguments(m, size: U256(from: UInt64(Int.max)))
 
                 m.evalLoop()
 
                 expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
-                // The access and copy cost is paid; the memory cost itself is unrepresentable.
-                expect(m.gas.remaining).to(equal(UInt64.max - 2600 - 3 * (UInt64(Int.max) / 32 + 1)))
-                expect(m.gas.memoryGas.numWords).to(equal(0))
+                // On 32-bit hosts expansion is payable, but rounding up exceeds the memory limit.
+                // On 64-bit hosts the expansion cost itself overflows.
+                #if _pointerBitWidth(_32)
+                let expansion = MemoryGas(numWords: 67_108_864, gasCost: 8_796_294_348_800)
+                #else
+                let expansion = MemoryGas()
+                #endif
+                let copyCost: UInt64 = 2600 + 3 * (UInt64(Int.max) / 32 + 1)
+                expect(m.gas.remaining).to(equal(UInt64.max - copyCost - expansion.gasCost))
+                expect(m.gas.memoryGas).to(equal(expansion))
                 expect(m.stack.length).to(equal(4))
                 expect(m.memory.effectiveLength).to(equal(0))
                 expect((m.handler as! TestHandler).codeRequests).to(beEmpty())

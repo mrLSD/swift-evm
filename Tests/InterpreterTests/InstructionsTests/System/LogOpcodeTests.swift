@@ -225,11 +225,17 @@ final class InstructionLogSpec: QuickSpec {
 
             it("rejects unrepresentable lengths, offsets and overflowing memory ranges") {
                 let tooLarge = U256(from: UInt64(Int.max)) + U256(from: 1)
+                // This offset fits only on 64-bit hosts. A failed conversion precedes the LOG charge.
+                #if _pointerBitWidth(_32)
+                let wideOffsetCost: UInt64 = 0
+                #else
+                let wideOffsetCost: UInt64 = 383
+                #endif
                 let cases: [(U256, U256, UInt64)] = [
                     (.ZERO, tooLarge, 0), (.ZERO, .MAX, 0),
                     (tooLarge, U256(from: 1), 0), (.MAX, U256(from: 1), 0),
                     (U256(from: UInt64(Int.max)), U256(from: 1), 383),
-                    (U256(from: UInt64.max / 2 - 1), U256(from: 1), 383)
+                    (U256(from: UInt64.max / 2 - 1), U256(from: 1), wideOffsetCost)
                 ]
                 for (offset, size, spent) in cases {
                     let m = TestMachine.machine(opcode: .LOG0, gasLimit: UInt64.max)

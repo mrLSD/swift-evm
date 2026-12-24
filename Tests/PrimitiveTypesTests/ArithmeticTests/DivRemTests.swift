@@ -336,15 +336,16 @@ final class ArithmeticDivRemSpec: QuickSpec {
                 }
 
                 it("adds the divisor back after an overestimated quotient digit") {
-                    // The leading two normalized limbs match; the low limb requires D6.
-                    let a = U256(from: [0, 1, 1, 0])
-                    let divisor = U256(from: [1, 1, 1, 0])
+                    // a = 3 * divisor - 1. Only the low limb disproves the estimate of 3.
+                    let a = U256(from: [2, 3, 1 << 63, 1])
+                    let divisor = U256(from: [1, 1, 1 << 63, 0])
                     let (q, r) = a.divRem(divisor: divisor)
 
-                    expect(q).to(equal(U256.ZERO))
-                    expect(r).to(equal(a))
+                    expect(q).to(equal(U256(from: 2)))
+                    expect(r).to(equal(U256(from: [0, 1, 1 << 63, 0])))
                     expect(r < divisor).to(beTrue())
-                    expect(U512(from: q) * U512(from: divisor) + U512(from: r)).to(equal(U512(from: a)))
+                    let reconstructed = U512(from: q) * U512(from: divisor) + U512(from: r)
+                    expect(reconstructed).to(equal(U512(from: a)))
                 }
             }
 
