@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-24
+
+Transaction gas and frame gas are now tracked separately from the state journal. Clients that pass gas to `MemoryState` or its metadata need to update their calls. Frame settlement is internal and still requires an explicit call after execution.
+
+### Breaking Changes
+- **Root state and metadata.** Replace `MemoryState(gasLimit:backend:hardFork:)` with `MemoryState(backend:hardFork:)` and `MemoryState.Metadata(gasometer:hardFork:)` with `MemoryState.Metadata(hardFork:)`. To start with a prewarmed journal, populate the metadata and pass it to the unchanged `MemoryState(metadata:backend:)` initializer. Metadata equality no longer includes gas ([#154]).
+- **Child states.** Replace `MemoryState.enter(gasLimit:isStatic:)` with `enter(isStatic:)` and `MemoryState.Metadata.spitChild(gasLimit:isStatic:)` with `spitChild(isStatic:)`. Both inherit the parent's hard fork and static restrictions ([#154]).
+- **Commit and rollback.** Use `MemoryState.exitRevert()` in place of the removed `exitDiscard()` to roll back a child. For standalone metadata, drop the child on rollback. `MemoryState.Metadata.swallowRevert(from:)` was removed. `swallowCommit(from:)` merges only access records and delegation targets. Neither `exitCommit()` nor `exitRevert()` transfers gas or refunds ([#154]).
+
+### Fixed
+- **Gas on frame exit.** The internal `Executor.exitSubstateForCall(reason:gas:parentGas:)` closes the journal and settles the machine's actual gas balance with the transaction or the immediate parent machine. Success commits the changes and returns unused gas plus the signed refund adjustment. `REVERT` rolls back changes and returns only unused gas. Errors and fatal exits roll back changes and return neither gas nor refunds ([#154]).
+
+### Changed
+- **Transaction accounting.** The internal `Executor` initializer now takes `gasLimit:` explicitly, and `recordTransaction(cost:)` moved from metadata to the executor. The transaction meter retains the intrinsic charge, EIP-7623 calldata floor and EIP-7702 authorization refunds across frame exits. Each machine pays for its own opcodes and memory expansion. `Executor.usedGas()` applies the refund cap and then the floor to the final charge ([#154]).
+- **Call preparation.** `callInner` reserves the top-level budget and passes it to `prepareCall`. Depth and sender balance are checked before opening a child journal. On rejection, `callInner` returns the full reservation and any delegate warmed during code selection stays warm in the caller. A successful transfer reuses the checked sender account. Preparation still returns an unstarted runtime ([#154]).
+
+### Tests
+- **Frame accounting.** Across all supported forks, a call with empty calldata running `PUSH1 1`, `POP` and `STOP` costs 21,005 gas including the intrinsic charge. Tests also cover signed storage refunds across successive child frames, the `SSTORE` stipend boundary, memory expansion, log and transient storage rollback, and fatal host failures ([#154]).
+- **Jumps and addresses.** Tests check full-width `JUMP` and `JUMPI` targets, untaken conditional jumps and `JUMPDEST` bytes inside complete and truncated `PUSH1` through `PUSH32` data. They also verify that `ORIGIN` zero-extends the address and `BALANCE` uses the low 160 bits for both pricing and lookup ([#149], [#150]).
+- **Memory expansion.** Tests prefill newly allocated bytes with a nonzero pattern to verify that expansion clears the entire new region and preserves existing bytes, including after a failed allocation and retry ([#151]).
+- **Full-width operands.** Tests cover division by zero and the signed minimum in `SDIV`, 256-bit exponents and fork-dependent `EXP` pricing, oversized indices in `BYTE` and `SIGNEXTEND`, shifts across limb boundaries, and signed and unsigned comparisons ([#152], [#153]).
+
 ## [0.8.6] - 2026-12-15
 
 `SLOAD` and `SSTORE` now recognize storage slots warmed by an access list or a parent call frame. This release also corrects EIP-7702 refunds and adds internal gas accounting for message-call and contract-creation transactions. Custom interpreter handlers and clients that reference `ExecutionState` require source changes.
@@ -1077,7 +1099,8 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 
 
 <!-- Versions -->
-[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/mrLSD/swift-evm/compare/v0.8.7...HEAD
+[0.8.7]: https://github.com/mrLSD/swift-evm/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/mrLSD/swift-evm/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/mrLSD/swift-evm/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/mrLSD/swift-evm/compare/v0.8.3...v0.8.4
@@ -1145,6 +1168,12 @@ This is the **initial public release** of `swift-evm` — a Swift-native Ethereu
 [0.1.0]: https://github.com/mrLSD/swift-evm/releases/tag/v0.1.0
 
 <!-- PRs -->
+[#154]: https://github.com/mrLSD/swift-evm/pull/154
+[#153]: https://github.com/mrLSD/swift-evm/pull/153
+[#152]: https://github.com/mrLSD/swift-evm/pull/152
+[#151]: https://github.com/mrLSD/swift-evm/pull/151
+[#150]: https://github.com/mrLSD/swift-evm/pull/150
+[#149]: https://github.com/mrLSD/swift-evm/pull/149
 [#147]: https://github.com/mrLSD/swift-evm/pull/147
 [#146]: https://github.com/mrLSD/swift-evm/pull/146
 [#144]: https://github.com/mrLSD/swift-evm/pull/144
