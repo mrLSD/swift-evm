@@ -3,6 +3,7 @@
 
 import Foundation
 @testable import Interpreter
+import Nimble
 import PrimitiveTypes
 
 class TestHandler: InterpreterHandler {
@@ -17,6 +18,7 @@ class TestHandler: InterpreterHandler {
     var warmStorageRequests: [MemoryState.Storage] = []
     var isColdRequests: [H160] = []
     var warmTargetRequests: [H160] = []
+    var balanceRequests: [H160] = []
     var codes: [H160: [UInt8]] = [:]
     var codeRequests: [H160] = []
     var codeHashes: [H160: H256] = [:]
@@ -75,6 +77,7 @@ class TestHandler: InterpreterHandler {
     }
 
     func balance(address: H160) -> U256 {
+        balanceRequests.append(address)
         switch address {
         case Self.address1:
             return U256(from: 5)
@@ -214,9 +217,9 @@ enum TestMachine {
         Machine(data: data, code: code.map(\.rawValue), gasLimit: gasLimit, memoryLimit: memoryLimit, context: defaultContext(), handler: TestHandler(), hardFork: hardFork)
     }
 
-    /// Init Machine with predefined code with raw data
-    static func machine(rawCode code: [UInt8], gasLimit: UInt64) -> Machine {
-        Machine(data: [], code: code, gasLimit: gasLimit, memoryLimit: .max, context: defaultContext(), handler: TestHandler(), hardFork: .Prague)
+    /// Creates a machine from raw bytecode, including PUSH data and unknown opcodes.
+    static func machine(rawCode code: [UInt8], gasLimit: UInt64, hardFork: HardFork = .Prague) -> Machine {
+        Machine(data: [], code: code, gasLimit: gasLimit, memoryLimit: .max, context: defaultContext(), handler: TestHandler(), hardFork: hardFork)
     }
 
     static func machineWithContext(opcode: Opcode, gasLimit: UInt64, context: Machine.Context) -> Machine {
@@ -230,6 +233,28 @@ enum TestMachine {
     static func machine(opcodes code: [Opcode], gasLimit: UInt64, context: Machine.Context, hardFork: HardFork) -> Machine {
         Machine(data: [], code: code.map(\.rawValue), gasLimit: gasLimit, memoryLimit: 32000, context: context, handler: TestHandler(), hardFork: hardFork)
     }
+}
+
+func expectBinaryOpcode(_ opcode: Opcode, _ first: U256, _ second: U256, result: U256, gas: UInt64, fork: HardFork) {
+    let m = TestMachine.machine(opcodes: [opcode], gasLimit: gas, memoryLimit: 0, hardFork: fork)
+    m.stackPush(value: second)
+    m.stackPush(value: first)
+
+    m.evalLoop()
+
+    let input = "\(opcode)(\(first), \(second)) on \(fork)"
+    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: input)
+    expect(m.stack.data).to(equal([result]), description: input)
+    expect(m.gas.remaining).to(equal(0), description: input)
+    expect(m.pc).to(equal(1), description: input)
+    #if TRACING
+    expect(m.trace.data.first?.opcode).to(equal(opcode), description: input)
+    expect(m.trace.data.first?.tracedGas?.used).to(equal(gas), description: input)
+    #if TRACE_STACK_INOUT
+    expect(m.trace.data.first?.stackOut).to(equal([first, second]), description: input)
+    expect(m.trace.data.first?.stackIn).to(equal([result]), description: input)
+    #endif
+    #endif
 }
 
 func withStandardErrorRedirected(to writeStream: FileHandle, action: () -> Void) {

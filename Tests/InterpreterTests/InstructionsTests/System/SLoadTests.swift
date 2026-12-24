@@ -200,11 +200,11 @@ final class InstructionSLoadSpec: QuickSpec {
 
             it("uses parent slot warmth without inserting it into the child") {
                 let backend = MockBackend()
-                let state = MemoryState(gasLimit: 100, backend: backend, hardFork: .Berlin)
+                let state = MemoryState(backend: backend, hardFork: .Berlin)
                 let slot = MemoryState.Storage(address: address, index: key)
-                let handler = Executor(state: state)
+                let handler = Executor(state: state, gasLimit: 100)
                 handler.warmTarget(address: address, index: key)
-                state.enter(gasLimit: 100, isStatic: true)
+                state.enter(isStatic: true)
                 let m = Machine(data: [], code: [Opcode.SLOAD.rawValue], gasLimit: 100, memoryLimit: 0,
                                 context: Self.context, handler: handler, hardFork: .Berlin)
                 expect(m.stack.push(value: word)).to(beSuccess())
@@ -236,13 +236,13 @@ final class InstructionSLoadSpec: QuickSpec {
             it("reads overlays through substates before falling back to the backend") {
                 let backend = MockBackend()
                 backend.storages[address] = [key: key]
-                let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Cancun)
+                let state = MemoryState(backend: backend, hardFork: .Cancun)
                 for value in [key, H256.MAX, .ZERO] {
                     if value != key {
                         state.setStorage(address: address, key: key, value: value)
                     }
-                    state.enter(gasLimit: 2100, isStatic: true)
-                    let handler = Executor(state: state)
+                    state.enter(isStatic: true)
+                    let handler = Executor(state: state, gasLimit: 10000)
                     let m = Machine(data: [], code: [Opcode.SLOAD.rawValue], gasLimit: 2100, memoryLimit: 0,
                                     context: Self.context, handler: handler, hardFork: .Cancun)
                     expect(m.stack.push(value: word)).to(beSuccess())

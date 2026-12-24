@@ -157,6 +157,26 @@ final class InterpreterGasSpec: QuickSpec {
                 }
             }
 
+            context("recordAuthorityRefund(refundedAccounts:)") {
+                it("adds the EIP-7702 credit for each qualifying entry without changing the execution budget") {
+                    let cases: [(count: Int, credit: Int64)] = [(0, 0), (1, 12500), (3, 37500)]
+                    for initial: Int64 in [-50, 50] {
+                        for item in cases {
+                            var gas = Gas(limit: 100000)
+                            _ = gas.recordCost(cost: 96000)
+                            gas.recordRefund(refund: initial)
+                            let detail = "initial refund \(initial), qualifying entries \(item.count)"
+
+                            gas.recordAuthorityRefund(refundedAccounts: item.count)
+
+                            expect(gas.refunded).to(equal(initial + item.credit), description: detail)
+                            expect(gas.remaining).to(equal(4000), description: detail)
+                            expect(gas.limit).to(equal(100000), description: detail)
+                        }
+                    }
+                }
+            }
+
             context("setFinalRefund(isLondon:)") {
                 it("sets final refund correctly when isLondon is true") {
                     var gas = Gas(limit: 1000)
@@ -921,62 +941,372 @@ final class InterpreterGasSpec: QuickSpec {
                 }
             }
 
-            context("recordStipend(stipend:)") {
-                it("successfully records stipend within the gas limit") {
-                    var gas = Gas(limit: 1000)
-                    _ = gas.recordCost(cost: 500) // remaining = 500
-                    gas.recordStipend(stipend: 200)
+            context("recordTransaction") {
+                let addr1 = TestHandler.address1
+                let addr2 = TestHandler.address2
+                let key1 = H256.MAX
 
-                    expect(gas.remaining).to(equal(700))
+                func chargedGas(limit: UInt64, spent: UInt64) -> Gas {
+                    var gas = Gas(limit: limit)
+                    _ = gas.recordCost(cost: spent)
+                    gas.recordRefund(refund: 5)
+                    return gas
                 }
 
-                it("reaches exactly the limit when stipend matches spent gas") {
-                    var gas = Gas(limit: 1000)
-                    _ = gas.recordCost(cost: 300) // remaining = 700
-                    gas.recordStipend(stipend: 300)
-
-                    expect(gas.remaining).to(equal(1000))
+                func expectCharge(_ gas: Gas, from before: Gas, remaining: UInt64, floor: UInt64) {
+                    expect(gas.remaining).to(equal(remaining))
+                    expect(gas.floorGas).to(equal(floor))
+                    expect(gas.limit).to(equal(before.limit))
+                    expect(gas.refunded).to(equal(before.refunded))
+                    expect(gas.memoryGas).to(equal(before.memoryGas))
                 }
 
-                it("clamps to gas limit when stipend exceeds available headroom") {
-                    var gas = Gas(limit: 1000)
-                    _ = gas.recordCost(cost: 200) // remaining = 800
-                    gas.recordStipend(stipend: 500) // 800 + 500 = 1300 (> 1000)
+                it("charges the fork's exact cost and rejects a budget one gas short without charging") {
+                    let beforeIstanbul = HardFork.allCases.prefix(while: { $0 != .Istanbul })
+                    let fromIstanbul = HardFork.allCases.drop(while: { $0 != .Istanbul })
+                    let untilBerlin = fromIstanbul.prefix(while: { $0 != .Berlin })
+                    let fromBerlin = fromIstanbul.drop(while: { $0 != .Berlin })
+                    let untilPrague = fromBerlin.prefix(while: { $0 != .Prague })
+                    let fromPrague = fromBerlin.drop(while: { $0 != .Prague })
 
-                    expect(gas.remaining).to(equal(1000))
+                    expect(beforeIstanbul.last).to(equal(.Constantinople))
+                    expect(untilBerlin.first).to(equal(.Istanbul))
+                    expect(untilBerlin.last).to(equal(.Istanbul))
+                    expect(untilPrague.first).to(equal(.Berlin))
+                    expect(untilPrague.last).to(equal(.Cancun))
+                    expect(fromPrague.first).to(equal(.Prague))
+
+                    let data: [UInt8] = [0, 1, 0, 0x80, 0]
+                    // Entries repeat an address and keys repeat a slot: all 4 addresses and 7 keys are charged.
+                    let list = [
+                        AccessListItem(address: addr1, storageKeys: [key1, key1]),
+                        AccessListItem(address: addr1, storageKeys: [.ZERO, key1]),
+                        AccessListItem(address: addr2, storageKeys: []),
+                        AccessListItem(address: addr2, storageKeys: [.ZERO, key1, H256(from: U256(from: 8))]),
+                    ]
+                    let groups: [(ArraySlice<HardFork>, UInt64, UInt64)] = [
+                        (beforeIstanbul, 21148, 0), (untilBerlin, 21044, 0),
+                        (untilPrague, 43944, 0), (fromPrague, 93944, 21110),
+                    ]
+
+                    let cost = GasCost.callTransactionCost(data: data, accessList: list, authorizationCount: 2)
+                    for (forks, intrinsic, floor) in groups {
+                        for fork in forks {
+                            var meter = Gas(limit: intrinsic)
+                            let original = meter
+                            let charge = meter.recordTransaction(cost: cost, hardFork: fork)
+
+                            expect(charge).to(beSuccess(), description: "fork \(fork)")
+                            expectCharge(meter, from: original, remaining: 0, floor: floor)
+
+                            // Both limits cover the floor. The budget is one gas short either at entry or after a prior charge.
+                            var partiallySpent = Gas(limit: intrinsic + 10)
+                            _ = partiallySpent.recordCost(cost: 11)
+                            partiallySpent.recordRefund(refund: 5)
+                            for gas in [Gas(limit: intrinsic - 1), partiallySpent] {
+                                let detail = "fork \(fork), limit \(gas.limit), spent \(gas.spent)"
+                                var short = gas
+                                let before = short
+                                let rejected = short.recordTransaction(cost: cost, hardFork: fork)
+
+                                expect(rejected).to(beFailure(equal(.OutOfGas)), description: detail)
+                                expect(short).to(equal(before), description: detail)
+                            }
+                        }
+                    }
                 }
 
-                it("handles zero stipend correctly") {
-                    var gas = Gas(limit: 1000)
-                    _ = gas.recordCost(cost: 100) // remaining = 900
-                    gas.recordStipend(stipend: 0)
+                it("charges the base for an empty call and records the same amount as the floor from Prague") {
+                    let beforePrague = HardFork.allCases.prefix(while: { $0 != .Prague })
+                    let fromPrague = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(beforePrague.last).to(equal(.Cancun))
+                    expect(fromPrague.first).to(equal(.Prague))
 
-                    expect(gas.remaining).to(equal(900))
+                    let cost = GasCost.callTransactionCost(data: [], accessList: [], authorizationCount: 0)
+                    for fork in beforePrague {
+                        var root = Gas(limit: 21000)
+                        let charge = root.recordTransaction(cost: cost, hardFork: fork)
+
+                        expect(charge).to(beSuccess(), description: "fork \(fork)")
+                        expect(root.floorGas).to(equal(0), description: "fork \(fork)")
+                        expect(root.remaining).to(equal(0), description: "fork \(fork)")
+                    }
+
+                    let cases: [(limit: UInt64, remaining: UInt64)] = [(21000, 0), (21001, 1)]
+                    for fork in fromPrague {
+                        var short = Gas(limit: 20999)
+                        let before = short
+                        let rejected = short.recordTransaction(cost: cost, hardFork: fork)
+                        expect(rejected).to(beFailure(equal(.OutOfGas)), description: "fork \(fork)")
+                        expect(short).to(equal(before), description: "fork \(fork)")
+
+                        for item in cases {
+                            let detail = "fork \(fork), limit \(item.limit)"
+                            var root = Gas(limit: item.limit)
+                            let charge = root.recordTransaction(cost: cost, hardFork: fork)
+
+                            expect(charge).to(beSuccess(), description: detail)
+                            expect(root.floorGas).to(equal(21000), description: detail)
+                            expect(root.remaining).to(equal(item.remaining), description: detail)
+                        }
+                    }
                 }
 
-                it("handles UInt64 overflow by clamping to limit") {
-                    var gas = Gas(limit: 1000)
-                    _ = gas.recordCost(cost: 1) // remaining = 999
-                    // 999 + UInt64.max will trigger overflow
-                    gas.recordStipend(stipend: UInt64.max)
+                it("charges every authorization before any refund") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
 
-                    expect(gas.remaining).to(equal(1000))
+                    for fork in forks {
+                        var root = Gas(limit: 100_000)
+                        let cost = GasCost.callTransactionCost(data: [], accessList: [], authorizationCount: 2)
+                        let charge = root.recordTransaction(cost: cost, hardFork: fork)
+
+                        // The base 21000 and two authorizations at 25000 leave 29000 for execution.
+                        expect(charge).to(beSuccess(), description: "fork \(fork)")
+                        expect(root.floorGas).to(equal(21000), description: "fork \(fork)")
+                        expect(root.refunded).to(equal(0), description: "fork \(fork)")
+                        expect(root.remaining).to(equal(29000), description: "fork \(fork)")
+
+                        let budget = root.calcGasLimitAndRecord(targetGas: 100_000)
+                        expect(budget).to(equal(29_000), description: "fork \(fork)")
+                        expect(root.remaining).to(equal(0), description: "fork \(fork)")
+                        expect(root.floorGas).to(equal(21_000), description: "fork \(fork)")
+                        expect(root.refunded).to(equal(0), description: "fork \(fork)")
+                    }
                 }
 
-                it("does not change remaining if it is already at limit") {
-                    var gas = Gas(limit: 500)
-                    // remaining is already 500 (at limit)
-                    gas.recordStipend(stipend: 100)
+                it("changes only the remaining gas and floor on success") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+                    let list = [AccessListItem(address: addr2, storageKeys: [.ZERO])]
 
-                    expect(gas.remaining).to(equal(500))
+                    for fork in forks {
+                        var meter = chargedGas(limit: 100_000, spent: 7)
+                        let before = meter
+                        let cost = GasCost.callTransactionCost(data: [0, 1], accessList: list, authorizationCount: 1)
+                        let charge = meter.recordTransaction(cost: cost, hardFork: fork)
+
+                        // 21000 + 4 + 16 + 2400 + 1900 + 25000. The existing refund is preserved.
+                        expect(charge).to(beSuccess(), description: "fork \(fork)")
+                        expectCharge(meter, from: before, remaining: 49673, floor: 21050)
+                    }
                 }
 
-                it("clamps to limit if stipend is extremely large and remaining is low") {
-                    var gas = Gas(limit: 100)
-                    _ = gas.recordCost(cost: 100) // remaining = 0
-                    gas.recordStipend(stipend: UInt64.max)
+                it("checks the calldata floor against the limit and reserves only the regular intrinsic gas") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
 
-                    expect(gas.remaining).to(equal(100))
+                    // 0xFF and 0x00 cost 20 regular gas and 50 floor gas. A prior charge distinguishes
+                    // the transaction limit from the available gas when checking the floor.
+                    for fork in forks {
+                        var root = chargedGas(limit: 21050, spent: 10)
+                        let cost = GasCost.callTransactionCost(data: [0xFF, 0], accessList: [], authorizationCount: 0)
+                        let charge = root.recordTransaction(cost: cost, hardFork: fork)
+
+                        expect(charge).to(beSuccess(), description: "fork \(fork)")
+                        expect(root.floorGas).to(equal(21050), description: "fork \(fork)")
+                        expect(root.remaining).to(equal(20), description: "fork \(fork)")
+                        expect(root.refunded).to(equal(5), description: "fork \(fork)")
+                    }
+                }
+
+                it("applies the calldata floor to the limit only from Prague") {
+                    let beforePrague = HardFork.allCases.prefix(while: { $0 != .Prague })
+                    let fromPrague = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(beforePrague.last).to(equal(.Cancun))
+                    expect(fromPrague.first).to(equal(.Prague))
+
+                    // One zero byte costs 21004. From Prague its floor of 21010 exceeds this limit.
+                    for fork in beforePrague {
+                        var root = Gas(limit: 21004)
+                        let cost = GasCost.callTransactionCost(data: [0], accessList: [], authorizationCount: 0)
+                        let charge = root.recordTransaction(cost: cost, hardFork: fork)
+
+                        expect(charge).to(beSuccess(), description: "fork \(fork)")
+                        expect(root.floorGas).to(equal(0), description: "fork \(fork)")
+                        expect(root.remaining).to(equal(0), description: "fork \(fork)")
+                    }
+
+                    for fork in fromPrague {
+                        var root = Gas(limit: 21004)
+                        let cost = GasCost.callTransactionCost(data: [0], accessList: [], authorizationCount: 0)
+                        let charge = root.recordTransaction(cost: cost, hardFork: fork)
+
+                        expect(charge).to(beFailure(equal(.OutOfGas)), description: "fork \(fork)")
+                        expect(root.remaining).to(equal(21004), description: "fork \(fork)")
+                    }
+                }
+
+                it("enforces the calldata floor even when the intrinsic charge includes list entries") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+
+                    let list = [AccessListItem(address: addr1, storageKeys: [])]
+                    // The floor exceeds the regular price by 6 per zero byte and 24 per nonzero byte.
+                    // 401 zeros cover the 2400 address charge, and 1042 nonzeros cover one 25000 authorization.
+                    let cases: [(data: [UInt8], list: [AccessListItem], authorizations: UInt64, floor: UInt64, remaining: UInt64)] = [
+                        ([0], [], 0, 21010, 6),
+                        (Array(repeating: 0, count: 401), list, 0, 25010, 6),
+                        (Array(repeating: 0xFF, count: 1042), [], 1, 62680, 8),
+                    ]
+
+                    for fork in forks {
+                        for item in cases {
+                            let detail = "fork \(fork), calldata length \(item.data.count)"
+                            var short = Gas(limit: item.floor - 1)
+                            let before = short
+                            let cost = GasCost.callTransactionCost(data: item.data, accessList: item.list, authorizationCount: item.authorizations)
+                            let rejected = short.recordTransaction(cost: cost, hardFork: fork)
+
+                            expect(rejected).to(beFailure(equal(.OutOfGas)), description: detail)
+                            expect(short).to(equal(before), description: detail)
+
+                            var root = Gas(limit: item.floor)
+                            let charge = root.recordTransaction(cost: cost, hardFork: fork)
+
+                            expect(charge).to(beSuccess(), description: detail)
+                            expect(root.floorGas).to(equal(item.floor), description: detail)
+                            expect(root.remaining).to(equal(item.remaining), description: detail)
+                        }
+                    }
+                }
+
+                it("preserves the gasometer when the limit or remaining gas is insufficient") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+                    // 0xFF and 0x00 cost 21020 regular gas with a floor of 21050. In the first two cases only
+                    // the floor fails, without and with an earlier charge. In the third the limit covers both
+                    // costs, but the remaining budget is one below the intrinsic charge. The last two limits
+                    // cover neither cost.
+                    let cases: [(limit: UInt64, spent: UInt64)] = [(21049, 0), (21049, 1), (21050, 31), (21019, 0), (0, 0)]
+
+                    for fork in forks {
+                        for item in cases {
+                            let detail = "fork \(fork), limit \(item.limit), spent \(item.spent)"
+                            var root = chargedGas(limit: item.limit, spent: item.spent)
+                            let before = root
+                            let cost = GasCost.callTransactionCost(data: [0xFF, 0], accessList: [], authorizationCount: 0)
+                            let charge = root.recordTransaction(cost: cost, hardFork: fork)
+
+                            expect(charge).to(beFailure(equal(.OutOfGas)), description: detail)
+                            expect(root).to(equal(before), description: detail)
+                        }
+                    }
+                }
+
+                it("charges an intrinsic cost near the top of the UInt64 range") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Prague })
+                    expect(forks.first).to(equal(.Prague))
+                    // 21000 + 25000 × 737_869_762_948_381 leaves 5615 of UInt64.max.
+                    for fork in forks {
+                        var root = Gas(limit: .max)
+                        let cost = GasCost.callTransactionCost(data: [], accessList: [], authorizationCount: 737_869_762_948_381)
+                        let charge = root.recordTransaction(cost: cost, hardFork: fork)
+
+                        expect(charge).to(beSuccess(), description: "fork \(fork)")
+                        expect(root.floorGas).to(equal(21000), description: "fork \(fork)")
+                        expect(root.remaining).to(equal(5615), description: "fork \(fork)")
+                    }
+                }
+            }
+
+            context("calcGasLimitAndRecord(targetGas:)") {
+                it("reserves at most the remaining gas, including zero and UInt64.max") {
+                    let cases: [(available: UInt64, target: UInt64, reserved: UInt64, left: UInt64)] = [
+                        (0, 0, 0, 0), (0, 1, 0, 0), (100, 0, 0, 100),
+                        (100, 40, 40, 60), (100, 100, 100, 0), (100, 101, 100, 0),
+                        (79_000, 100_000, 79_000, 0), (.max, .max, .max, 0),
+                    ]
+                    for item in cases {
+                        var gas = Gas(limit: item.available)
+                        let reserved = gas.calcGasLimitAndRecord(targetGas: item.target)
+                        let detail = "available \(item.available), target \(item.target)"
+
+                        expect(reserved).to(equal(item.reserved), description: detail)
+                        expect(gas.remaining).to(equal(item.left), description: detail)
+                    }
+                }
+
+                it("reserves each call from the remainder without a nested call's 63/64 cap") {
+                    var gas = Gas(limit: 104)
+                    let first = gas.calcGasLimitAndRecord(targetGas: 40)
+
+                    expect(first).to(equal(40))
+                    expect(gas.remaining).to(equal(64))
+
+                    let second = gas.calcGasLimitAndRecord(targetGas: 65)
+
+                    expect(second).to(equal(64))
+                    expect(gas.remaining).to(equal(0))
+                }
+
+                it("preserves the limit, signed refund, memory and transaction floor on every fork") {
+                    let cost = GasCost.callTransactionCost(data: [], accessList: [], authorizationCount: 0)
+                    for fork in HardFork.allCases {
+                        for refund: Int64 in [-50, 50] {
+                            var gas = Gas(limit: 22_000)
+                            expect(gas.recordTransaction(cost: cost, hardFork: fork)).to(beSuccess())
+                            gas.recordRefund(refund: refund)
+                            _ = gas.memoryGas.resize(end: 0, length: 64)
+                            let before = gas
+                            let reserved = gas.calcGasLimitAndRecord(targetGas: 100)
+                            let detail = "fork \(fork), refund \(refund)"
+
+                            expect(reserved).to(equal(100), description: detail)
+                            expect(gas.remaining).to(equal(900), description: detail)
+                            expect(gas.limit).to(equal(22_000), description: detail)
+                            expect(gas.refunded).to(equal(refund), description: detail)
+                            expect(gas.memoryGas).to(equal(before.memoryGas), description: detail)
+                            expect(gas.floorGas).to(equal(before.floorGas), description: detail)
+                        }
+                    }
+                }
+            }
+
+            context("returnGas(remaining:)") {
+                it("returns zero, part or all of a reservation, including at the UInt64 limit") {
+                    for returned: UInt64 in [0, 1, 999, 1000] {
+                        var gas = Gas(limit: .max)
+                        expect(gas.recordCost(cost: 1000)).to(beTrue())
+                        gas.returnGas(remaining: returned)
+
+                        expect(gas.remaining).to(equal(UInt64.max - (1000 - returned)))
+                    }
+                }
+            }
+
+            context("recordChildGas(childGas:reason:)") {
+                it("settles the remaining gas and signed refund independently for every exit") {
+                    let exits: [(Machine.ExitReason, Bool, Bool)] = [
+                        (.Success(.Stop), true, true),
+                        (.Success(.Return), true, true),
+                        (.Revert, true, false),
+                        (.Error(.OutOfGas), false, false),
+                        (.Fatal(.UnknownBlockHash), false, false),
+                    ]
+                    for (reason, returnsGas, commits) in exits {
+                        for left: UInt64 in [0, 35, 40] {
+                            for change: Int64 in [-23, 0, 17] {
+                                var parent = Gas(limit: 100)
+                                // Prior work costs 15, and the child receives a reservation of 40.
+                                expect(parent.recordCost(cost: 55)).to(beTrue())
+                                parent.recordRefund(refund: 19)
+                                _ = parent.memoryGas.resize(end: 0, length: 64)
+                                let memory = parent.memoryGas
+                                var child = Gas(limit: 40)
+                                expect(child.recordCost(cost: 40 - left)).to(beTrue())
+                                child.recordRefund(refund: change)
+                                let detail = "reason \(reason), remaining \(left), refund \(change)"
+
+                                parent.recordChildGas(childGas: child, reason: reason)
+
+                                expect(parent.remaining).to(equal(returnsGas ? 45 + left : 45), description: detail)
+                                expect(parent.refunded).to(equal(commits ? 19 + change : 19), description: detail)
+                                expect(parent.memoryGas).to(equal(memory), description: detail)
+                                expect(parent.limit).to(equal(100), description: detail)
+                            }
+                        }
+                    }
                 }
             }
         }

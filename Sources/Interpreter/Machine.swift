@@ -28,8 +28,9 @@ public final class Machine {
     private(set) var memory: Memory
     /// Machine Stack
     var stack: Stack = .init()
-    /// Machine Gasometer
+    /// Local to this machine. A suspended parent keeps its own remaining gas and memory cost.
     var gas: Gas
+
     /// Calculate Code Size
     var codeSize: Int {
         self.code.count
@@ -356,7 +357,7 @@ public final class Machine {
         return table
     }()
 
-    /// Creates an EVM machine that executes `code` under the supplied hard fork using an existing memory instance.
+    /// Creates an EVM machine with its own gas budget and an existing memory instance.
     ///
     /// The machine builds its jump destination table from `code` and initializes the program counter
     /// to zero. The stack and return data start empty, with the full `gasLimit` available. Memory
@@ -390,9 +391,9 @@ public final class Machine {
 
     /// Creates an EVM machine with fresh memory bounded by `memoryLimit` for the supplied hard fork.
     ///
-    /// Used when opening a call frame. The jump destination table is derived from `code`, the
-    /// program counter starts at zero, and return data starts empty. The frame's memory allocates
-    /// its buffer on first expansion, subject to the supplied limit and the gas available.
+    /// The jump destination table is derived from `code`, the program counter starts at zero, and
+    /// return data starts empty. The frame's memory allocates its buffer on first expansion,
+    /// subject to the supplied limit and the gas available.
     ///
     /// - Parameters:
     ///   - data: Call data (input) available to the program during execution.

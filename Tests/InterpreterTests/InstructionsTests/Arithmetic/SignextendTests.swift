@@ -10,16 +10,41 @@ final class InstructionSignextendSpec: QuickSpec {
 
     override class func spec() {
         describe("Instruction Signextend") {
-            it("extends a negative low byte through all limbs") {
-                let m = Self.machine
-                _ = m.stack.push(value: U256(from: 0x80))
-                _ = m.stack.push(value: U256.ZERO)
-                m.evalLoop()
+            it("extends either sign from the selected byte and keeps the lower bytes") {
+                let cases: [(index: UInt64, word: U256, result: U256)] = [
+                    (0, .init(from: 0x80), .init(from: [0xFFFF_FFFF_FFFF_FF80, .max, .max, .max])),
+                    (0, .init(from: [0xFF7F, 2, 3, 4]), .init(from: 0x7F)),
+                    (1, .init(from: 0x8012), .init(from: [0xFFFF_FFFF_FFFF_8012, .max, .max, .max])),
+                    (1, .init(from: [0xFF_7FAB, 2, 3, 4]), .init(from: 0x7FAB)),
+                    (7, .init(from: [0x8000_0000_0000_0001, 2, 3, 4]), .init(from: [0x8000_0000_0000_0001, .max, .max, .max])),
+                    (7, .init(from: [0x7FFF_FFFF_FFFF_FFFF, 2, 3, 4]), .init(from: 0x7FFF_FFFF_FFFF_FFFF)),
+                    (15, .init(from: [1, 0x8000_0000_0000_0002, 3, 4]), .init(from: [1, 0x8000_0000_0000_0002, .max, .max])),
+                    (15, .init(from: [.max, 0x7FFF_FFFF_FFFF_FFFF, 3, 4]), .init(from: [.max, 0x7FFF_FFFF_FFFF_FFFF, 0, 0])),
+                    (23, .init(from: [1, 2, 0x8000_0000_0000_0003, 4]), .init(from: [1, 2, 0x8000_0000_0000_0003, .max])),
+                    (23, .init(from: [.max, 2, 0x7FFF_FFFF_FFFF_FFFF, 4]), .init(from: [.max, 2, 0x7FFF_FFFF_FFFF_FFFF, 0])),
+                    (30, .init(from: [1, 2, 3, 0x0080_0000_0000_0004]), .init(from: [1, 2, 3, 0xFF80_0000_0000_0004])),
+                    (30, .init(from: [.max, 2, 3, 0xFF7F_0000_0000_0004]), .init(from: [.max, 2, 3, 0x007F_0000_0000_0004])),
+                ]
+                for fork in HardFork.allCases {
+                    for (index, word, result) in cases {
+                        expectBinaryOpcode(.SIGNEXTEND, U256(from: index), word, result: result, gas: 5, fork: fork)
+                    }
+                }
+            }
 
-                expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-                expect(m.stack.peek(indexFromTop: 0)).to(beSuccess(U256(from: [.max - 127, .max, .max, .max])))
-                expect(m.stack.length).to(equal(1))
-                expect(m.gas.remaining).to(equal(10 - GasConstant.LOW))
+            it("leaves either sign unchanged for byte 31 and larger full-width indices") {
+                let indices: [U256] = [
+                    .init(from: 31), .init(from: 32), .init(from: [0, 1, 0, 0]),
+                    .init(from: [0, 0, 1, 0]), .init(from: [0, 0, 0, 1]), .MAX,
+                ]
+                let negative = U256(from: [0x7F, 2, 3, 0x8000_0000_0000_0000])
+                let positive = U256(from: [0x80, 2, 3, 0x7FFF_FFFF_FFFF_FFFF])
+                for fork in HardFork.allCases {
+                    for index in indices {
+                        expectBinaryOpcode(.SIGNEXTEND, index, negative, result: negative, gas: 5, fork: fork)
+                        expectBinaryOpcode(.SIGNEXTEND, index, positive, result: positive, gas: 5, fork: fork)
+                    }
+                }
             }
 
             it("40 sign") {

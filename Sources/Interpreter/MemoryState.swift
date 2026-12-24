@@ -19,7 +19,7 @@ public class MemoryState {
 
     private let codeCache: CodeCache
 
-    /// State metadata. Represents the metadata of the execution context during all execution flow.
+    /// Execution flags and access journal of the active substate. Gas belongs to its caller or machine.
     var metadata: Metadata
 
     /// State logs list. This list is used to store logs generated during execution and can be used for various purposes such as event emission, debugging, etc.
@@ -45,19 +45,15 @@ public class MemoryState {
     /// Created accounts set. This set is used to track created accounts during execution and can be used for various purposes such as reverting state changes, etc.
     var creates: Set<H160> = .init()
 
-    /// Struct to store metadata of the execution context. This struct is used to track the state of the execution context
+    /// Execution context and journal of a single substate.
     public struct Metadata: Equatable, Sendable {
-        /// State gasometer.
-        private(set) var gasometer: Gas
-
         /// EVM id static call flag. This flag indicates whether the current execution context is a static call or not.
         /// A static call is a call that does not allow state modifications and is used for read-only operations. This flag
         /// can be used to enforce restrictions on certain operations that are not allowed in static calls, such as modifying
         /// storage, emitting events, etc.
         let isStatic: Bool
 
-        /// Optional depth of the call stack. This can be used to track the depth of nested calls and can be useful
-        /// for various purposes such as gas calculation, access control, etc.
+        /// Message depth, starting at zero. The transaction root has no depth.
         let depth: UInt?
 
         /// Optional access journal for the current frame. From Berlin onward it records warmed account addresses
@@ -69,88 +65,27 @@ public class MemoryState {
         /// and the presence of the access journal throughout the call tree.
         let hardFork: HardFork
 
-        /// Initializes root metadata with the supplied gasometer. The root starts outside a static call
-        /// with no call depth. From Berlin onward its journal starts empty and can be warmed before execution.
-        /// To create a root from a transaction gas limit, use `MemoryState.init(gasLimit:backend:hardFork:)`.
-        ///
-        /// - Parameters:
-        ///   - gasometer: The gas budget and accounting state for the root.
-        ///   - hardFork: The execution rules for the transaction and all its frames.
-        public init(gasometer: Gas, hardFork: HardFork) {
-            self.init(gasometer: gasometer, isStatic: false, depth: nil, hardFork: hardFork)
+        /// Creates root metadata for a transaction. The access journal starts empty from Berlin.
+        public init(hardFork: HardFork) {
+            self.init(isStatic: false, depth: nil, hardFork: hardFork)
         }
 
-        /// Initializes frame metadata with the given gasometer, static-call flag and optional depth.
-        /// A `nil` depth denotes the root. The fork determines whether the frame starts with an empty access journal.
-        init(gasometer: Gas, isStatic: Bool, depth: UInt?, hardFork: HardFork) {
-            self.gasometer = gasometer
+        init(isStatic: Bool, depth: UInt?, hardFork: HardFork) {
             self.isStatic = isStatic
             self.depth = depth
             self.hardFork = hardFork
             self.accessed = hardFork.isBerlin() ? Accessed() : nil
         }
 
-        /// Applies the child's metadata to the parent as part of `MemoryState.exitCommit()`.
-        ///
-        /// - Credits the child's remaining gas back to the parent.
-        /// - Adds the child's gas refund to the parent's refund counter.
-        /// - Merges warmed account addresses, storage slots and cached delegation targets when both frames
-        ///   have an access journal. The child's target wins for an authority present in both journals.
-        ///
-        /// Gas and refund are accounted for even when the parent has no journal. In that case its journal stays `nil`.
+        /// Merge a committed child's warm addresses, slots and delegation targets.
+        /// The child wins if both journals contain a target for the same authority.
         public mutating func swallowCommit(from other: borrowing Self) {
-            gasometer.recordStipend(stipend: other.gasometer.remaining)
-            gasometer.recordRefund(refund: other.gasometer.refunded)
-
             if let otherAccessed = other.accessed {
                 accessed?.merge(with: otherAccessed)
             }
         }
 
-        /// Swallow revert implements part of logic for execution  `exitRevert`:
-        /// - Record opcode stipend.
-        public mutating func swallowRevert(from other: Self) {
-            gasometer.recordStipend(stipend: other.gasometer.remaining)
-        }
-
-        /// Charges a top-level message call or creation once, before the first frame is prepared.
-        /// The root's hard fork selects the prices. From Prague the gasometer retains the calldata
-        /// floor for settlement after refunds. Only the intrinsic cost reduces the execution budget.
-        ///
-        /// - Parameter cost: The transaction's byte and list counts, with its authorization count or initcode cost.
-        /// - Returns: `.failure(.OutOfGas)` if the limit cannot cover the floor or the remaining gas
-        ///   cannot cover the intrinsic cost. On failure the gasometer and access journal are unchanged.
-        mutating func recordTransaction(cost: TransactionCost) -> Result<Void, Machine.ExitError> {
-            gasometer.recordTransaction(cost: cost, hardFork: hardFork)
-        }
-
-        /// Reserves the execution gas budget for a top-level call.
-        ///
-        /// Caps the requested limit at the remaining gas and deducts the reserved amount from the
-        /// parent's gasometer, preventing the same gas from being allocated to another call.
-        /// The returned budget can be used to initialize the child's gasometer. The EIP-150
-        /// 63/64 cap and the value-transfer stipend do not apply to this top-level reservation.
-        /// A zero request or an empty gasometer returns zero without changing the remaining gas.
-        ///
-        /// - Parameter targetGas: The requested gas limit for the call.
-        /// - Returns: The smaller of `targetGas` and the gas remaining before the reservation.
-        mutating func calcGasLimitAndRecord(targetGas: UInt64) -> UInt64 {
-            let gasLimit = min(targetGas, gasometer.remaining)
-            // `gasLimit <= remaining` by construction, so the charge cannot fail.
-            _ = gasometer.recordCost(cost: gasLimit)
-            return gasLimit
-        }
-
-        /// Credits the EIP-7702 refund for accepted entries whose authority was nonempty before each update.
-        /// Each such entry refunds the difference between the upfront charge and the authorization's base cost.
-        /// This adds to the transaction refund counter without changing the gas available for execution.
-        /// The credit fits in `Int64`: each entry refunds at most half its upfront charge against the `UInt64` gas limit.
-        mutating func recordAuthorityRefund(refundedAccounts: Int) {
-            let refundPerAccount = GasConstant.GAS_PER_EMPTY_ACCOUNT_COST - GasConstant.GAS_PER_AUTH_BASE_COST
-            gasometer.recordRefund(refund: Int64(refundedAccounts) * Int64(refundPerAccount))
-        }
-
-        /// Creates child metadata with a fresh gasometer on the parent's hard fork. The first child of the
+        /// Creates child metadata on the parent's hard fork. The first child of the
         /// root has depth zero, and each subsequent level increments the depth. A static parent always produces
         /// a static child.
         ///
@@ -158,12 +93,10 @@ public class MemoryState {
         /// visible through the parent chain. Committing merges the child's entries. Reverting discards them.
         ///
         /// - Parameters:
-        ///   - gasLimit: The gas available to the child frame.
         ///   - isStatic: Whether the new call requests static execution.
         /// - Returns: The metadata for the new child frame.
-        public func spitChild(gasLimit: UInt64, isStatic: Bool) -> Self {
+        public func spitChild(isStatic: Bool) -> Self {
             return Self(
-                gasometer: Gas(limit: gasLimit),
                 isStatic: isStatic || self.isStatic,
                 depth: depth.map { $0 + 1 } ?? 0,
                 hardFork: hardFork
@@ -316,23 +249,22 @@ public class MemoryState {
         }
     }
 
-    /// Creates the root state for a transaction from its gas limit, backend and hard fork.
-    /// The root starts with the full gas budget. Its access journal starts empty from Berlin onward.
-    public init(gasLimit: UInt64, backend: any Backend, hardFork: HardFork) {
-        self.metadata = Metadata(gasometer: Gas(limit: gasLimit), hardFork: hardFork)
+    /// Creates a root journal for a transaction on the given fork.
+    public init(backend: any Backend, hardFork: HardFork) {
+        self.metadata = Metadata(hardFork: hardFork)
         self.backend = backend
         self.codeCache = CodeCache()
     }
 
-    /// Creates a state with the supplied metadata, preserving its gas budget, fork and access journal.
+    /// Creates a state with the supplied execution context and access journal.
     public init(metadata: Metadata, backend: any Backend) {
         self.metadata = metadata
         self.backend = backend
         self.codeCache = CodeCache()
     }
 
-    private init(sharingBackendWith state: MemoryState) {
-        self.metadata = state.metadata
+    private init(sharingBackendWith state: MemoryState, metadata: Metadata) {
+        self.metadata = metadata
         self.backend = state.backend
         self.codeCache = state.codeCache
     }
@@ -401,22 +333,13 @@ public class MemoryState {
             return existingAccount
         }
 
-        var account: StateAccount
-
-        // We already checked current state for known account. So we can check directly from parent states for known account.
-        if let knownAccount = parent?.knownAccount(address) {
-            // We actually clone known account here to avoid mutating parent state. This is important for correct handling account state.
-            // And we clear `reset` flag to avoid incorrect handling state. The copy keeps the code hash, so code is not hashed again.
-            account = knownAccount
-            account.reset = false
-        } else {
-            // Get account data from backend if account is not known in current state or parent states.
-            account = StateAccount(
-                basic: backend.basic(address: address),
-                code: nil,
-                reset: false
-            )
-        }
+        // The current journal has no entry, so the search continues from the parent. It returns the nearest
+        // ancestor's account, or the backend's data if no ancestor knows the address.
+        // The account is a copy: changes made here do not reach the parent before commit. `reset` is cleared
+        // because a storage reset belongs to the frame that performed it. The code hash is kept, so the code
+        // is not hashed again.
+        // Only the root has no parent, so only it uses the fallback on the right of `??`.
+        let account = parent?.loadAccountForFrame(address) ?? StateAccount(basic: backend.basic(address: address), code: nil, reset: false)
 
         accounts[address] = account
         return account
@@ -517,25 +440,20 @@ public class MemoryState {
 
     /// Enter a new `substate` by creating a child `MemoryState` with the current state as its parent.
     /// The current state data is "pushed" into a parent state, and 'self' becomes a fresh substate.
-    public func enter(gasLimit: UInt64, isStatic: Bool) {
-        let oldState = MemoryState(sharingBackendWith: self)
+    public func enter(isStatic: Bool) {
+        let child = metadata.spitChild(isStatic: isStatic)
+        let oldState = MemoryState(sharingBackendWith: self, metadata: child)
 
-        // Push current data to oldState
+        // Move the parent journal into oldState and start with the empty child journal.
         swapState(with: oldState)
-
-        // Re-establish the link: self is now the child of oldState
-        metadata = metadata.spitChild(gasLimit: gasLimit, isStatic: isStatic)
         parent = oldState
     }
 
     /// Exit commit represents successful execution of the `substate`.
     ///
     /// It includes:
-    /// - swallow commit:
-    ///   - gas recording
-    ///   - warmed accesses merging
-    /// - logs merging
-    /// - for account existed from substate with reset flag, remove storages by keys
+    /// - logs, warmed accesses and delegation targets
+    /// - clearing parent storage for accounts reset by the child
     /// - merge substate data: accounts, storages, tstorages, deletes, creates
     ///
     /// - Throws: `fatalError` if called on a root state.
@@ -548,7 +466,7 @@ public class MemoryState {
         // Break the self-referencing cycle created by swapping parent pointers
         exited.parent = nil
 
-        // 2. Process metadata (gas and warmed access lists)
+        // 2. Merge the child's access journal.
         metadata.swallowCommit(from: exited.metadata)
 
         // 3. Merge logs
@@ -605,22 +523,31 @@ public class MemoryState {
 
         // Break the self-referencing cycle created by swapping parent pointers
         exited.parent = nil
-
-        // Swallow only gas stipend from the reverted substate
-        metadata.swallowRevert(from: exited.metadata)
     }
 
-    /// Exit discard. Represents discard execution of the `substate`.
-    ///
-    /// - Throws: `fatalError` if called on a root state.
-    public func exitDiscard() {
-        guard let exited = parent else { fatalError("Cannot discard on root substate") }
+    /// Copies the account for a child frame from the nearest journal or loads it from the backend,
+    /// without recording it in this journal. A storage reset belongs to the frame that performed it,
+    /// not to the child.
+    private func loadAccountForFrame(_ address: H160) -> StateAccount {
+        guard var account = knownAccount(address) else {
+            return StateAccount(basic: backend.basic(address: address), code: nil, reset: false)
+        }
+        account.reset = false
+        return account
+    }
 
-        // Swap back: restore parent data to 'self'
-        swapState(with: exited)
+    /// Checks the sender's current balance before opening the call journal. Insufficient funds
+    /// leave no child to roll back. The transfer reuses the checked account in the new journal.
+    func enterCall(transfer: Transfer) -> Result<Void, Machine.ExitError> {
+        let source = loadAccountForFrame(transfer.source)
+        guard source.basic.balance >= transfer.value else {
+            return .failure(.OutOfFund)
+        }
 
-        // Break the self-referencing cycle created by swapping parent pointers
-        exited.parent = nil
+        enter(isStatic: false)
+        accounts[transfer.source] = source
+        applyTransfer(transfer)
+        return .success(())
     }
 
     /// Transfer value between two accounts.
@@ -630,17 +557,21 @@ public class MemoryState {
         if source.basic.balance < transfer.value {
             return .failure(.OutOfFund)
         }
-        // Transfer to self is allowed and should not change the state, so we can skip it.
+        applyTransfer(transfer)
+        return .success(())
+    }
+
+    /// Both paths have already touched the source and checked its balance.
+    private func applyTransfer(_ transfer: Transfer) {
+        // A self-transfer still requires sufficient funds, but leaves the balance unchanged.
         if transfer.source == transfer.target {
-            return .success(())
+            return
         }
 
         accounts[transfer.source]?.basic.subBalance(transfer.value)
 
         _ = getAccountAndTouch(transfer.target)
         accounts[transfer.target]?.basic.addBalance(transfer.value)
-
-        return .success(())
     }
 
     /// Withdraw value from an account.

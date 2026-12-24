@@ -206,8 +206,8 @@ final class InstructionLogSpec: QuickSpec {
                     it("is available from Frontier in every supported hard fork") {
                         let opcode = Opcode(rawValue: 0xa0 + UInt8(n))!
                         for hardFork in HardFork.allCases {
-                            let state = MemoryState(gasLimit: base, backend: MockBackend(), hardFork: hardFork)
-                            let executor = Executor(state: state)
+                            let state = MemoryState(backend: MockBackend(), hardFork: hardFork)
+                            let executor = Executor(state: state, gasLimit: base)
                             let m = Machine(data: [], code: [opcode.rawValue], gasLimit: base, memoryLimit: 0,
                                             context: TestMachine.defaultContext(), handler: executor, hardFork: hardFork)
                             Self.pushArguments(m, offset: .ZERO, size: .ZERO, n: n)
@@ -355,13 +355,14 @@ final class InstructionLogSpec: QuickSpec {
                 expect(m.gas.refunded).to(equal(1000))
             }
 
-            it("retains earlier substate logs until the caller applies commit, revert or discard") {
+            it("retains earlier substate logs until the caller applies the call outcome") {
                 for ending in [Opcode.STOP, .REVERT, .INVALID] {
-                    let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
-                    let executor = Executor(state: state)
+                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
+                    let executor = Executor(state: state, gasLimit: 10000)
                     let previous = Log(address: TestHandler.address1, topics: [], data: [0xaa])
                     state.log(address: previous.address, topics: previous.topics, data: previous.data)
-                    state.enter(gasLimit: 2000, isStatic: false)
+                    expect(executor.gasometer.recordCost(cost: 2000)).to(beTrue())
+                    state.enter(isStatic: false)
                     let code: [UInt8] = [Opcode.LOG1.rawValue, Opcode.PUSH1.rawValue, 0, Opcode.PUSH1.rawValue, 0, ending.rawValue]
                     let m = Machine(data: [], code: code, gasLimit: 2000, memoryLimit: 0,
                                     context: TestMachine.defaultContext(), handler: executor, hardFork: .Berlin)
@@ -371,31 +372,25 @@ final class InstructionLogSpec: QuickSpec {
 
                     let emitted = Log(address: H160.ZERO, topics: [Self.topics[0]], data: [])
                     expect(state.logs).to(equal([emitted]))
-                    // Executor finalization is explicit in this integration test.
-                    switch ending {
-                    case .STOP:
-                        expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-                        state.exitCommit()
-                        expect(state.logs).to(equal([previous, emitted]))
-                    case .REVERT:
-                        expect(m.machineStatus).to(equal(.Exit(.Revert)))
-                        state.exitRevert()
-                        expect(state.logs).to(equal([previous]))
-                    default:
-                        expect(m.machineStatus).to(equal(.Exit(.Error(.InvalidOpcode(ending.rawValue)))))
-                        state.exitDiscard()
-                        expect(state.logs).to(equal([previous]))
+                    guard case let .Exit(reason) = m.machineStatus else {
+                        fail("Expected LOG1 frame to exit")
+                        continue
                     }
+                    let expected: Machine.ExitReason = ending == .STOP ? .Success(.Stop) : ending == .REVERT ? .Revert : .Error(.InvalidOpcode(ending.rawValue))
+                    expect(reason).to(equal(expected))
+                    executor.exitSubstateForCall(reason: reason, gas: m.gas, parentGas: &executor.gasometer)
+                    expect(state.logs).to(equal(ending == .STOP ? [previous, emitted] : [previous]))
+                    expect(executor.gasometer.remaining).to(equal(ending == .INVALID ? 8000 : 9244))
                 }
             }
 
             it("discards successful descendant logs when their parent reverts") {
-                let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
-                let executor = Executor(state: state)
+                let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
+                let executor = Executor(state: state, gasLimit: 10000)
                 let rootLog = Log(address: TestHandler.address1, topics: [], data: [0xaa])
                 state.log(address: rootLog.address, topics: rootLog.topics, data: rootLog.data)
-                state.enter(gasLimit: 3000, isStatic: false)
-                state.enter(gasLimit: 2000, isStatic: false)
+                state.enter(isStatic: false)
+                state.enter(isStatic: false)
                 let m = Machine(data: [], code: [Opcode.LOG4.rawValue], gasLimit: 2000, memoryLimit: 0,
                                 context: TestMachine.defaultContext(), handler: executor, hardFork: .Berlin)
                 Self.pushArguments(m, offset: .ZERO, size: .ZERO, n: 4)
@@ -412,10 +407,10 @@ final class InstructionLogSpec: QuickSpec {
             }
 
             it("inherits static mode through substates even when the child requests a mutable call") {
-                let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
-                let executor = Executor(state: state)
-                state.enter(gasLimit: 3000, isStatic: true)
-                state.enter(gasLimit: 2000, isStatic: false)
+                let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
+                let executor = Executor(state: state, gasLimit: 10000)
+                state.enter(isStatic: true)
+                state.enter(isStatic: false)
                 let m = Machine(data: [], code: [Opcode.LOG0.rawValue], gasLimit: 2000, memoryLimit: 0,
                                 context: TestMachine.defaultContext(), handler: executor, hardFork: .Berlin)
                 Self.pushArguments(m, offset: .MAX, size: .ZERO, n: 0)
@@ -424,8 +419,8 @@ final class InstructionLogSpec: QuickSpec {
 
                 expect(m.machineStatus).to(equal(.Exit(.Error(.WriteInStaticContext))))
                 expect(state.logs).to(beEmpty())
-                state.exitDiscard()
-                state.exitDiscard()
+                state.exitRevert()
+                state.exitRevert()
                 expect(state.logs).to(beEmpty())
             }
 
