@@ -162,7 +162,7 @@ final class MemoryStateSpec: QuickSpec {
                     ]
                     let codes: [[UInt8]] = [[], marker, [0x00]]
                     for fork in HardFork.allCases {
-                        let absent = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        let absent = MemoryState(backend: MockBackend(), hardFork: fork)
                         check(absent, empty: true, "fork \(fork), absent")
                         for item in accounts {
                             for code in codes {
@@ -171,7 +171,7 @@ final class MemoryStateSpec: QuickSpec {
                                 let backend = MockBackend()
                                 backend.accounts[a] = item.basic
                                 backend.codes[a] = code
-                                let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                                let state = MemoryState(backend: backend, hardFork: fork)
                                 check(state, empty: empty, "\(detail), backend")
 
                                 // A touch copies only the basic fields. Clearing the code then shadows the backend.
@@ -180,14 +180,14 @@ final class MemoryStateSpec: QuickSpec {
                                 state.setCode(address: a, code: [])
                                 check(state, empty: item.emptyWithoutCode, "\(detail), cleared")
 
-                                let local = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                                let local = MemoryState(backend: MockBackend(), hardFork: fork)
                                 local.setCode(address: a, code: code)
                                 local.deposit(address: a, value: item.basic.balance)
                                 if item.basic.nonce == 1 {
                                     _ = local.incNonce(address: a)
                                 }
                                 check(local, empty: empty, "\(detail), journal")
-                                local.enter(gasLimit: 0, isStatic: false)
+                                local.enter(isStatic: false)
                                 check(local, empty: empty, "\(detail), inherited")
                             }
                         }
@@ -199,7 +199,7 @@ final class MemoryStateSpec: QuickSpec {
                     for fork in HardFork.allCases {
                         let detail = "fork \(fork)"
                         let backend = MockBackend()
-                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        let state = MemoryState(backend: backend, hardFork: fork)
                         state.resetStorage(address: a)
                         state.deposit(address: a, value: U256(from: 7))
                         _ = state.incNonce(address: a)
@@ -210,7 +210,7 @@ final class MemoryStateSpec: QuickSpec {
                         expect(state.accounts[a]?.reset).to(beTrue(), description: detail)
                         expect(state.accounts[a]?.codeHash).to(equal(hash), description: detail)
 
-                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(isStatic: false)
                         state.setCode(address: a, code: [], basic: state.basic(address: a))
                         expect(state.accounts[a]?.basic).to(equal(basic), description: detail)
                         expect(state.accounts[a]?.reset).to(beFalse(), description: detail)
@@ -230,7 +230,7 @@ final class MemoryStateSpec: QuickSpec {
                     for code in codes {
                         let backend = MockBackend()
                         backend.codes[a] = code
-                        let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Berlin)
+                        let state = MemoryState(backend: backend, hardFork: .Berlin)
                         guard case .Code(let bytes) = state.authorityCode(a) else {
                             fail("Expected own code for \(code)")
                             continue
@@ -245,10 +245,10 @@ final class MemoryStateSpec: QuickSpec {
                 it("caches a delegate and reuses it in the same and child substates") {
                     let backend = MockBackend()
                     backend.codes[a] = marker
-                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     for child in [false, false, true] {
                         if child {
-                            state.enter(gasLimit: 100, isStatic: false)
+                            state.enter(isStatic: false)
                         }
                         guard case .Delegated(let target) = state.authorityCode(a) else {
                             fail("Expected delegated code")
@@ -263,7 +263,7 @@ final class MemoryStateSpec: QuickSpec {
                 it("resolves the delegate twice with one backend read and no access journal") {
                     let backend = MockBackend()
                     backend.codes[a] = marker
-                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Frontier)
+                    let state = MemoryState(backend: backend, hardFork: .Frontier)
                     for _ in 0 ..< 2 {
                         guard case .Delegated(let target) = state.authorityCode(a) else {
                             fail("Expected delegated code")
@@ -278,10 +278,10 @@ final class MemoryStateSpec: QuickSpec {
                 it("inherits the cached target through a touch and masks it after a different code write") {
                     let c = H160(from: [UInt8](repeating: 0x33, count: 20))
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Prague)
+                    let state = MemoryState(backend: backend, hardFork: .Prague)
                     state.setCode(address: a, code: marker)
                     expect(state.getAuthorityTarget(authority: a)).to(equal(b))
-                    state.enter(gasLimit: 0, isStatic: false)
+                    state.enter(isStatic: false)
                     state.touch(address: a)
 
                     expect(state.getAuthorityTargetRecursive(authority: a)).to(equal(b))
@@ -297,16 +297,16 @@ final class MemoryStateSpec: QuickSpec {
                     let backend = MockBackend()
                     let ownCode: [UInt8] = [0x60, 0x0a]
                     backend.codes[a] = marker
-                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Prague)
+                    let state = MemoryState(backend: backend, hardFork: .Prague)
                     expect(state.getAuthorityTarget(authority: a)).to(equal(b))
 
-                    state.enter(gasLimit: 0, isStatic: false)
+                    state.enter(isStatic: false)
                     state.setCode(address: a, code: ownCode)
-                    state.enter(gasLimit: 0, isStatic: false)
+                    state.enter(isStatic: false)
 
                     expect(state.getAuthorityTargetRecursive(authority: a)).to(beNil())
                     expect(state.getAuthorityTarget(authority: a)).to(beNil())
-                    let executor = Executor(state: state)
+                    let executor = Executor(state: state, gasLimit: 0)
                     expect(executor.authorityCode(codeAddress: a)).to(equal(ownCode))
                     expect(state.isCold(b)).to(beTrue())
                 }
@@ -315,12 +315,12 @@ final class MemoryStateSpec: QuickSpec {
                     let c = H160(from: [UInt8](repeating: 0x33, count: 20))
                     let backend = MockBackend()
                     backend.codes[a] = marker
-                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Prague)
+                    let state = MemoryState(backend: backend, hardFork: .Prague)
                     expect(state.getAuthorityTarget(authority: a)).to(equal(b))
 
-                    state.enter(gasLimit: 0, isStatic: false)
+                    state.enter(isStatic: false)
                     state.setCode(address: a, code: [0xef, 0x01, 0x00] + c.BYTES)
-                    state.enter(gasLimit: 0, isStatic: false)
+                    state.enter(isStatic: false)
                     state.setCode(address: a, code: marker)
                     expect(state.getAuthorityTargetRecursive(authority: a)).to(equal(b))
 
@@ -335,7 +335,7 @@ final class MemoryStateSpec: QuickSpec {
                     for code: [UInt8] in [[], [0x60, 0x03]] {
                         let backend = MockBackend()
                         backend.codes[a] = marker
-                        let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Berlin)
+                        let state = MemoryState(backend: backend, hardFork: .Berlin)
                         state.setCode(address: a, code: code)
                         guard case .Code(let bytes) = state.authorityCode(a) else {
                             fail("Expected local own code")
@@ -356,8 +356,8 @@ final class MemoryStateSpec: QuickSpec {
 
                     for address in [H160.ZERO, backend.address1] {
                         for read in 0 ... 2 {
-                            let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                            state.enter(gasLimit: 5000, isStatic: false)
+                            let state = MemoryState(backend: backend, hardFork: .Berlin)
+                            state.enter(isStatic: false)
                             for _ in 0 ..< 2 {
                                 switch read {
                                 case 0:
@@ -386,11 +386,11 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("preserves zero and empty overrides in ancestor and local state") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     state.resetBalance(address: backend.sender)
                     state.setCode(address: backend.sender, code: [])
                     state.setStorage(address: backend.sender, key: backend.storageKey1, value: .ZERO)
-                    state.enter(gasLimit: 5000, isStatic: false)
+                    state.enter(isStatic: false)
 
                     expect(state.basic(address: backend.sender).balance).to(equal(U256.ZERO))
                     expect(state.code(address: backend.sender)).to(equal([]))
@@ -408,9 +408,9 @@ final class MemoryStateSpec: QuickSpec {
                 it("preserves a parent reset when a touched child account is committed on every fork") {
                     for fork in HardFork.allCases {
                         let backend = MockBackend()
-                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: fork)
+                        let state = MemoryState(backend: backend, hardFork: fork)
                         state.resetStorage(address: backend.sender)
-                        state.enter(gasLimit: 5000, isStatic: false)
+                        state.enter(isStatic: false)
                         state.touch(address: backend.sender)
 
                         expect(state.accounts[backend.sender]?.reset).to(beFalse())
@@ -434,12 +434,12 @@ final class MemoryStateSpec: QuickSpec {
 
                     for depth in 1 ... 3 {
                         let backend = MockBackend()
-                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                        let state = MemoryState(backend: backend, hardFork: .Prague)
                         backend.storages[backend.address1] = [key2: H256(from: U256(from: 555).toBigEndian)]
                         state.resetStorage(address: backend.address1)
                         state.setStorage(address: backend.address1, key: key1, value: parentValue)
                         for _ in 0 ..< depth {
-                            state.enter(gasLimit: 1000, isStatic: false)
+                            state.enter(isStatic: false)
                             state.touch(address: backend.address1)
                         }
 
@@ -468,7 +468,7 @@ final class MemoryStateSpec: QuickSpec {
                     let childValue = H256(from: U256(from: 33).toBigEndian)
                     for parentReset in [false, true] {
                         let backend = MockBackend()
-                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                        let state = MemoryState(backend: backend, hardFork: .Prague)
                         if parentReset {
                             state.resetStorage(address: backend.address1)
                         } else {
@@ -477,7 +477,7 @@ final class MemoryStateSpec: QuickSpec {
 
                         state.setStorage(address: backend.address1, key: key1, value: parentValue)
                         state.setStorage(address: backend.address1, key: key2, value: parentValue)
-                        state.enter(gasLimit: 5000, isStatic: false)
+                        state.enter(isStatic: false)
                         state.resetStorage(address: backend.address1)
                         state.setStorage(address: backend.address1, key: key1, value: childValue)
                         state.exitCommit()
@@ -492,9 +492,9 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("does not introduce a reset when neither state resets storage") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                    let state = MemoryState(backend: backend, hardFork: .Prague)
                     state.touch(address: backend.sender)
-                    state.enter(gasLimit: 5000, isStatic: false)
+                    state.enter(isStatic: false)
                     state.touch(address: backend.sender)
                     state.exitCommit()
 
@@ -504,44 +504,38 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(original))
                 }
 
-                it("restores the outer reset flag and storage when a committed inner reset is reverted or discarded") {
+                it("restores the outer reset flag and storage when a committed inner reset is reverted") {
                     let parentValue = H256(from: U256(from: 11).toBigEndian)
                     for parentReset in [false, true] {
-                        for discard in [false, true] {
-                            let backend = MockBackend()
-                            let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
-                            if parentReset {
-                                state.resetStorage(address: backend.sender)
-                            } else {
-                                state.touch(address: backend.sender)
-                            }
-
-                            state.setStorage(address: backend.sender, key: backend.storageKey1, value: parentValue)
-                            state.enter(gasLimit: 5000, isStatic: false)
+                        let backend = MockBackend()
+                        let state = MemoryState(backend: backend, hardFork: .Prague)
+                        if parentReset {
                             state.resetStorage(address: backend.sender)
-                            state.enter(gasLimit: 1000, isStatic: false)
+                        } else {
                             state.touch(address: backend.sender)
-                            state.exitCommit()
-
-                            expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(H256.ZERO))
-                            if discard {
-                                state.exitDiscard()
-                            } else {
-                                state.exitRevert()
-                            }
-
-                            let original = parentReset ? H256.ZERO : H256(from: U256(from: 555).toBigEndian)
-                            expect(state.accounts[backend.sender]?.reset).to(equal(parentReset))
-                            expect(state.storage(address: backend.sender, index: backend.storageKey1)).to(equal(parentValue))
-                            expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(original))
                         }
+
+                        state.setStorage(address: backend.sender, key: backend.storageKey1, value: parentValue)
+                        state.enter(isStatic: false)
+                        state.resetStorage(address: backend.sender)
+                        state.enter(isStatic: false)
+                        state.touch(address: backend.sender)
+                        state.exitCommit()
+
+                        expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(H256.ZERO))
+                        state.exitRevert()
+
+                        let original = parentReset ? H256.ZERO : H256(from: U256(from: 555).toBigEndian)
+                        expect(state.accounts[backend.sender]?.reset).to(equal(parentReset))
+                        expect(state.storage(address: backend.sender, index: backend.storageKey1)).to(equal(parentValue))
+                        expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(original))
                     }
                 }
 
                 it("uses zero after local and ancestor resets, regardless of subsequent writes") {
                     let backend = MockBackend()
                     backend.storages[backend.address1] = [backend.storageKey1: .MAX]
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     let original = H256(from: U256(from: 555).toBigEndian)
 
                     expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(original))
@@ -557,8 +551,8 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.storage(address: backend.sender, index: backend.storageKey1)).to(equal(original))
                     expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(H256.ZERO))
 
-                    state.enter(gasLimit: 5000, isStatic: false)
-                    state.enter(gasLimit: 2000, isStatic: false)
+                    state.enter(isStatic: false)
+                    state.enter(isStatic: false)
                     state.touch(address: backend.sender)
 
                     expect(state.accounts[backend.sender]?.reset).to(beFalse())
@@ -568,21 +562,21 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.originalStorage(address: backend.address1, index: .ZERO)).to(equal(H256.ZERO))
                 }
 
-                it("keeps committed resets and removes reverted or discarded resets") {
-                    for exit in 0 ... 2 {
+                it("keeps committed resets and removes reverted resets") {
+                    for commit in [true, false] {
                         let backend = MockBackend()
-                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                        state.enter(gasLimit: 5000, isStatic: false)
+                        let state = MemoryState(backend: backend, hardFork: .Berlin)
+                        state.enter(isStatic: false)
                         state.resetStorage(address: backend.sender)
 
                         expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(H256.ZERO))
-                        switch exit {
-                        case 0: state.exitCommit()
-                        case 1: state.exitRevert()
-                        default: state.exitDiscard()
+                        if commit {
+                            state.exitCommit()
+                        } else {
+                            state.exitRevert()
                         }
 
-                        let expected = exit == 0 ? H256.ZERO : H256(from: U256(from: 555).toBigEndian)
+                        let expected = commit ? H256.ZERO : H256(from: U256(from: 555).toBigEndian)
                         expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(expected))
                     }
                 }
@@ -591,7 +585,7 @@ final class MemoryStateSpec: QuickSpec {
             context("Account lookups and Caching") {
                 it("should fetch account from backend and cache it locally for balance and nonce") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
 
                     // First call - triggers getAccountAndTouch
                     let acc = state.getAccountAndTouch(backend.address1)
@@ -609,10 +603,10 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should lookup account recursively in parent states") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
                     parentState.accounts[backend.address1] = StateAccount(basic: BasicAccount(balance: U256(from: 500), nonce: 10), code: [10, 20], reset: true)
 
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     let knownAcc = childState.knownAccount(backend.address1)
@@ -630,7 +624,7 @@ final class MemoryStateSpec: QuickSpec {
             context("Account state Balance and Nonce Mutations") {
                 it("Deposit and withdraw for current state") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
 
                     let acc = state.getAccountAndTouch(backend.sender)
                     expect(acc.basic.balance).to(equal(U256(from: 3003)))
@@ -652,8 +646,8 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Deposit and withdraw for substate") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     parentState.deposit(address: backend.sender, value: U256(from: 1000))
@@ -689,7 +683,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Deposit and Reset balance for current state") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
 
                     let acc = state.getAccountAndTouch(backend.sender)
                     expect(acc.basic.balance).to(equal(U256(from: 3003)))
@@ -705,8 +699,8 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Deposit and Reset balance for substate") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     parentState.deposit(address: backend.sender, value: U256(from: 1000))
@@ -733,7 +727,7 @@ final class MemoryStateSpec: QuickSpec {
                 it("withdraws the entire balance") {
                     for fork in HardFork.allCases {
                         let backend = MockBackend()
-                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: fork)
+                        let state = MemoryState(backend: backend, hardFork: fork)
 
                         let result = state.withdraw(address: backend.sender, value: U256(from: 3003))
                         expect(result).to(beSuccess(), description: "\(fork)")
@@ -743,7 +737,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("withdraw with OutOfFunds") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
 
                     let acc = state.getAccountAndTouch(backend.sender)
                     expect(acc.basic.balance).to(equal(U256(from: 3003)))
@@ -759,7 +753,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Increment nonce for current state") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
 
                     let acc = state.getAccountAndTouch(backend.sender)
                     expect(acc.basic.nonce).to(equal(UInt64(10)))
@@ -775,8 +769,8 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Increment nonce for substate") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     let res1 = parentState.incNonce(address: backend.sender)
@@ -797,7 +791,7 @@ final class MemoryStateSpec: QuickSpec {
                         let backend = MockBackend()
                         let account = BasicAccount(balance: U256(from: 3003), nonce: UInt64.max - 1)
                         backend.accounts[backend.address1] = account
-                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: fork)
+                        let state = MemoryState(backend: backend, hardFork: fork)
 
                         let last = state.incNonce(address: backend.address1)
                         expect(last).to(beSuccess(), description: "\(fork)")
@@ -813,7 +807,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Account code for current state") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
 
                     expect(state.code(address: backend.sender)).to(equal([10, 20, 30]))
                     expect(backend.code(address: backend.sender)).to(equal([10, 20, 30]))
@@ -836,8 +830,8 @@ final class MemoryStateSpec: QuickSpec {
             context("Account state gat basic and touch") {
                 it("Get basic for substate") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     expect(parentState.knownAccount(backend.sender)).to(beNil())
@@ -858,8 +852,8 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Get basic for substate") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     expect(parentState.knownAccount(backend.sender)).to(beNil())
@@ -885,7 +879,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should handle storage and resets for current state") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     expect(state.knownStorage(address: backend.sender, key: backend.storageKey1)).to(beNil())
                     expect(state.knownStorage(address: backend.address1, key: key1)).to(beNil())
@@ -911,8 +905,8 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should handle storage and resets for substate") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     expect(parentState.knownStorage(address: backend.sender, key: backend.storageKey1)).to(beNil())
@@ -962,8 +956,8 @@ final class MemoryStateSpec: QuickSpec {
             context("Track create and deleted accounts state") {
                 it("setDeleted, isDeleted") {
                     let backend = MockBackend()
-                    let parent = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let child = MemoryState(metadata: parent.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parent = MemoryState(backend: backend, hardFork: .Berlin)
+                    let child = MemoryState(metadata: parent.metadata.spitChild(isStatic: false), backend: backend)
                     child.parent = parent
 
                     // Case 1: Inherited from parent
@@ -989,8 +983,8 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("setCreated, isCreated") {
                     let backend = MockBackend()
-                    let parent = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let child = MemoryState(metadata: parent.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parent = MemoryState(backend: backend, hardFork: .Berlin)
+                    let child = MemoryState(metadata: parent.metadata.spitChild(isStatic: false), backend: backend)
                     child.parent = parent
 
                     // Case 1: Inherited from parent
@@ -1018,86 +1012,86 @@ final class MemoryStateSpec: QuickSpec {
             context("Environmental Data") {
                 it("gasPrice") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.gasPrice()).to(equal(U256(from: 333)))
                 }
 
                 it("origin") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.origin()).to(equal(backend.sender))
                 }
 
                 it("blockHash") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.blockHash(number: U256.ZERO)).to(equal(H256(from: U256(from: 100).toBigEndian)))
                     expect(state.blockHash(number: U256(from: 1))).to(beNil())
                 }
 
                 it("blockNumber") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.blockNumber()).to(equal(U256(from: 1000)))
                 }
 
                 it("blockCoinbase") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.blockCoinbase()).to(equal(backend.coinBase))
                 }
 
                 it("blockTimestamp") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.blockTimestamp()).to(equal(U256(from: 1234567890)))
                 }
 
                 it("blockDifficulty") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.blockDifficulty()).to(equal(U256(from: 999)))
                 }
 
                 it("blockRandomness") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.blockRandomness()).to(equal(H256(from: U256(from: 22).toBigEndian)))
                 }
 
                 it("blockGasLimit") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.blockGasLimit()).to(equal(U256(from: 8000000)))
                 }
 
                 it("blockBaseFeePerGas") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.blockBaseFeePerGas()).to(equal(U256(from: 300)))
                 }
 
                 it("chainId") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.chainId()).to(equal(U256(from: 1)))
                 }
 
                 it("blobGasPrice") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.blobGasPrice()).to(equal(U128(from: 410)))
                 }
 
                 it("getBlobHash") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.getBlobHash(index: 0)).to(equal(U256(from: 601)))
                 }
 
                 it("finds the backend sender and creates a local account when an absent address is touched") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.exists(address: backend.sender)).to(beTrue())
                     expect(state.exists(address: backend.address1)).to(beFalse())
 
@@ -1108,14 +1102,14 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("isEmptyStorage") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.isEmptyStorage(address: backend.address1)).to(beTrue())
                     expect(state.isEmptyStorage(address: backend.sender)).to(beFalse())
                 }
 
                 it("originalStorage") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.originalStorage(address: backend.sender, index: backend.storageKey1)).to(equal(H256(from: U256(from: 555).toBigEndian)))
                     expect(state.originalStorage(address: backend.address1, index: backend.storageKey1)).to(equal(H256.ZERO))
                 }
@@ -1124,7 +1118,7 @@ final class MemoryStateSpec: QuickSpec {
             context("Handle transfers") {
                 it("Transfer with OutOfFund and self transfer") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     expect(state.basic(address: backend.sender).balance).to(equal(U256(from: 3003)))
                     expect(state.basic(address: backend.address1).balance).to(equal(U256.ZERO))
@@ -1145,7 +1139,7 @@ final class MemoryStateSpec: QuickSpec {
                     for fork in HardFork.allCases {
                         let backend = MockBackend()
                         backend.accounts[backend.address1] = BasicAccount(balance: U256(from: 17), nonce: 0)
-                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: fork)
+                        let state = MemoryState(backend: backend, hardFork: fork)
                         let transfer = Transfer(source: backend.sender, target: backend.address1, value: U256(from: 3003))
 
                         let result = state.transfer(transfer: transfer)
@@ -1157,7 +1151,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Successful transfer") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     expect(state.basic(address: backend.sender).balance).to(equal(U256(from: 3003)))
                     expect(state.basic(address: backend.address1).balance).to(equal(U256.ZERO))
@@ -1183,7 +1177,7 @@ final class MemoryStateSpec: QuickSpec {
                         backend.codes[address] = [0x00]
                         backend.codeHashes[address] = stop
 
-                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        let state = MemoryState(backend: backend, hardFork: fork)
                         expect(state.codeHash(address: address)).to(equal(stop))
                         expect(state.code(address: absent)).to(equal([]))
                         expect(backend.codeRequests).to(equal([absent]))
@@ -1208,16 +1202,16 @@ final class MemoryStateSpec: QuickSpec {
                 }
 
                 it("shares backend reads across frames while code overrides follow the journal") {
-                    for exit in 0 ... 2 {
+                    for commit in [true, false] {
                         let backend = MockBackend()
                         backend.codes[address] = [0x00]
                         backend.codeHashes[address] = stop
-                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: .Berlin)
-                        state.enter(gasLimit: 0, isStatic: false)
+                        let state = MemoryState(backend: backend, hardFork: .Berlin)
+                        state.enter(isStatic: false)
                         expect(state.code(address: address)).to(equal([0x00]))
                         expect(state.parent?.codeHash(address: address)).to(equal(stop))
 
-                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(isStatic: false)
                         expect(state.parent?.code(address: address)).to(equal([0x00]))
                         expect(state.codeHash(address: address)).to(equal(stop))
 
@@ -1230,35 +1224,35 @@ final class MemoryStateSpec: QuickSpec {
                         expect(state.parent?.code(address: address)).to(equal([0x00]))
                         expect(state.parent?.codeHash(address: address)).to(equal(stop))
 
-                        switch exit {
-                        case 0: state.exitCommit()
-                        case 1: state.exitRevert()
-                        default: state.exitDiscard()
+                        if commit {
+                            state.exitCommit()
+                        } else {
+                            state.exitRevert()
                         }
 
-                        expect(state.code(address: address)).to(equal(exit == 0 ? [] : [0x00]))
-                        expect(state.codeHash(address: address)).to(equal(exit == 0 ? .KECCAK_EMPTY : stop))
-                        expect(state.hasCode(address: address)).to(equal(exit != 0))
-                        expect(state.isEmpty(address: address)).to(equal(exit == 0))
+                        expect(state.code(address: address)).to(equal(commit ? [] : [0x00]))
+                        expect(state.codeHash(address: address)).to(equal(commit ? .KECCAK_EMPTY : stop))
+                        expect(state.hasCode(address: address)).to(equal(!commit))
+                        expect(state.isEmpty(address: address)).to(equal(commit))
                         expect(backend.hasCodeRequests).to(beEmpty())
-                        expect(state.isCold(address)).to(equal(exit != 0))
+                        expect(state.isCold(address)).to(equal(!commit))
 
                         state.exitRevert()
-                        state.enter(gasLimit: 0, isStatic: true)
+                        state.enter(isStatic: true)
                         expect(state.code(address: address)).to(equal([0x00]))
                         expect(state.codeHash(address: address)).to(equal(stop))
                         expect(state.isCold(address)).to(beTrue())
                         expect(backend.codeRequests).to(equal([address]))
                         expect(backend.codeHashRequests).to(equal([address]))
 
-                        state.exitDiscard()
+                        state.exitRevert()
                     }
                 }
 
                 it("reads a fresh backend snapshot for each root state") {
                     let backend = MockBackend()
                     do {
-                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: .Frontier)
+                        let state = MemoryState(backend: backend, hardFork: .Frontier)
                         expect(state.code(address: address)).to(equal([]))
                         expect(state.codeHash(address: address)).to(equal(.KECCAK_EMPTY))
                     }
@@ -1266,7 +1260,7 @@ final class MemoryStateSpec: QuickSpec {
                     backend.codes[address] = [0x00]
                     backend.codeHashes[address] = stop
 
-                    let metadata = MemoryState.Metadata(gasometer: Gas(limit: 0), hardFork: .Frontier)
+                    let metadata = MemoryState.Metadata(hardFork: .Frontier)
                     let next = MemoryState(metadata: metadata, backend: backend)
                     expect(next.code(address: address)).to(equal([0x00]))
                     expect(next.codeHash(address: address)).to(equal(stop))
@@ -1280,8 +1274,8 @@ final class MemoryStateSpec: QuickSpec {
                     backend.codeHashes[address] = abc
                     backend.codes[address] = [0xfe]
 
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
-                    state.enter(gasLimit: 1000, isStatic: true)
+                    let state = MemoryState(backend: backend, hardFork: .Prague)
+                    state.enter(isStatic: true)
                     expect(state.codeHash(address: address)).to(equal(abc))
                     expect(backend.basicRequests).to(beEmpty())
                     expect(state.isEmpty(address: address)).to(beFalse())
@@ -1305,7 +1299,7 @@ final class MemoryStateSpec: QuickSpec {
                             backend.codeHashes[address] = .KECCAK_EMPTY
                             backend.storages[address] = [.ZERO: .MAX]
 
-                            let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                            let state = MemoryState(backend: backend, hardFork: .Prague)
                             let basic = BasicAccount(balance: U256(from: balance), nonce: nonce)
 
                             if known {
@@ -1331,7 +1325,7 @@ final class MemoryStateSpec: QuickSpec {
                         // The backend disagrees on purpose: only the code set locally may decide.
                         backend.codes[address] = code.isEmpty ? [0x00] : []
 
-                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                        let state = MemoryState(backend: backend, hardFork: .Prague)
                         state.setCode(address: address, code: code)
                         let detail = "code \(code)"
 
@@ -1355,7 +1349,7 @@ final class MemoryStateSpec: QuickSpec {
                             backend.accounts[address] = basic
                             backend.codes[address] = code
                             backend.codeHashes[address] = hasCode ? stop : .KECCAK_EMPTY
-                            let state = MemoryState(gasLimit: 0, backend: backend, hardFork: .Prague)
+                            let state = MemoryState(backend: backend, hardFork: .Prague)
 
                             if readHash {
                                 _ = state.codeHash(address: address)
@@ -1382,7 +1376,7 @@ final class MemoryStateSpec: QuickSpec {
                     let backend = MockBackend()
                     backend.codes[address] = [0x00]
 
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                    let state = MemoryState(backend: backend, hardFork: .Prague)
                     expect(state.exists(address: address)).to(beTrue())
                     expect(state.hasCode(address: address)).to(beTrue())
 
@@ -1396,10 +1390,10 @@ final class MemoryStateSpec: QuickSpec {
                     state.setCode(address: address, code: [0x61, 0x62, 0x63])
                     expect(state.hasCode(address: address)).to(beTrue())
 
-                    state.enter(gasLimit: 1000, isStatic: false)
+                    state.enter(isStatic: false)
                     expect(state.hasCode(address: address)).to(beTrue())
 
-                    state.exitDiscard()
+                    state.exitRevert()
                     expect(backend.hasCodeRequests).to(equal([address, address]))
                     expect(backend.codeHashRequests).to(beEmpty())
                     expect(backend.codeRequests).to(beEmpty())
@@ -1409,7 +1403,7 @@ final class MemoryStateSpec: QuickSpec {
                     let backend = MockBackend()
                     backend.codeHashes[address] = stop
 
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                    let state = MemoryState(backend: backend, hardFork: .Prague)
                     expect(state.exists(address: address)).to(beTrue())
                     state.setCode(address: address, code: [0x61, 0x62, 0x63])
 
@@ -1428,14 +1422,14 @@ final class MemoryStateSpec: QuickSpec {
                     expect(backend.codeRequests).to(beEmpty())
                 }
 
-                it("inherits code hashes and restores them after commit, revert or discard") {
-                    for exit in 0 ... 2 {
+                it("inherits code hashes and restores them after commit or revert") {
+                    for commit in [true, false] {
                         let backend = MockBackend()
                         backend.codeHashes[address] = .KECCAK_EMPTY
 
-                        let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                        let state = MemoryState(backend: backend, hardFork: .Prague)
                         state.setCode(address: address, code: [0x61, 0x62, 0x63])
-                        state.enter(gasLimit: 1000, isStatic: false)
+                        state.enter(isStatic: false)
 
                         expect(state.codeHash(address: address)).to(equal(abc))
                         expect(state.incNonce(address: address)).to(beSuccess())
@@ -1444,13 +1438,13 @@ final class MemoryStateSpec: QuickSpec {
                         state.setCode(address: address, code: [0x00])
                         expect(state.codeHash(address: address)).to(equal(stop))
 
-                        switch exit {
-                        case 0: state.exitCommit()
-                        case 1: state.exitRevert()
-                        default: state.exitDiscard()
+                        if commit {
+                            state.exitCommit()
+                        } else {
+                            state.exitRevert()
                         }
 
-                        expect(state.codeHash(address: address)).to(equal(exit == 0 ? stop : abc))
+                        expect(state.codeHash(address: address)).to(equal(commit ? stop : abc))
                         expect(backend.codeHashRequests).to(beEmpty())
                         expect(backend.codeRequests).to(beEmpty())
                     }
@@ -1458,10 +1452,10 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("restores absence after reverted creation and keeps code until deletion is applied") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Prague)
+                    let state = MemoryState(backend: backend, hardFork: .Prague)
                     expect(state.isEmpty(address: address)).to(beTrue())
 
-                    state.enter(gasLimit: 1000, isStatic: false)
+                    state.enter(isStatic: false)
                     state.setCode(address: address, code: [0x00])
                     state.setCreated(address: address)
                     state.setDeleted(address: address)
@@ -1487,7 +1481,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should identify empty accounts correctly") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     // Account with balance is not empty
                     state.accounts[addr1] = StateAccount(basic: BasicAccount(balance: U256(from: 1), nonce: 0), code: nil, reset: false)
@@ -1500,7 +1494,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should determine if account is empty correctly") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     // 1. Locally known: Has Balance
                     state.accounts[addr1] = StateAccount(basic: BasicAccount(balance: U256(from: 1), nonce: 0), code: [], reset: false)
@@ -1532,7 +1526,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("decides by whether the backend has code, without loading or hashing it, and only for zero balance and nonce") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     backend.codes[addr1] = [0x00]
                     backend.codeHashes[addr1] = .KECCAK_EMPTY
                     expect(state.isEmpty(address: addr1)).to(beTrue())
@@ -1554,7 +1548,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should handle tstorage for current state") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     expect(state.knownTStorage(address: backend.address1, key: key1)).to(beNil())
                     expect(state.getTStorage(address: backend.address1, key: key1)).to(equal(H256.ZERO))
@@ -1566,8 +1560,8 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should handle tstorage for substate") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     expect(parentState.knownTStorage(address: backend.sender, key: backend.storageKey1)).to(beNil())
@@ -1597,8 +1591,8 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("getAuthorityTargetRecursive with substate") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     expect(parentState.getAuthorityTargetRecursive(authority: addr1)).to(beNil())
@@ -1622,8 +1616,8 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("getAuthorityTarget with substate") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     expect(parentState.getAuthorityTarget(authority: addr1)).to(beNil())
@@ -1647,8 +1641,8 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("getAuthorityTarget with substate") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     expect(parentState.isAuthorityCold(address: addr1)).to(beNil())
@@ -1680,7 +1674,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should correctly identify cold vs warm addresses") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     // Initially cold
                     expect(state.isCold(addr1)).to(beTrue())
@@ -1693,10 +1687,10 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should check cold status recursively in parent states") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
                     parentState.metadata.accessAddress(addr1)
 
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     // addr1 is warm because it's accessed in parent
@@ -1708,7 +1702,7 @@ final class MemoryStateSpec: QuickSpec {
                 it("should treat absent metadata.accessed as cold (recursiveIsCold nil branch)") {
                     let backend = MockBackend()
                     // Frontier hardFork => metadata.accessed is nil
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Frontier)
+                    let state = MemoryState(backend: backend, hardFork: .Frontier)
                     expect(state.metadata.accessedData()).to(beNil())
 
                     // With no accessed data, every address is treated as cold
@@ -1718,7 +1712,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should correctly identify cold vs warm storage slots") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     // Initially cold
                     expect(state.isStorageCold(address: addr1, key: key1)).to(beTrue())
@@ -1734,10 +1728,10 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should check storage cold status recursively in parent states") {
                     let backend = MockBackend()
-                    let parentState = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let parentState = MemoryState(backend: backend, hardFork: .Berlin)
                     parentState.metadata.accessStorage(address: addr1, key: key1)
 
-                    let childState = MemoryState(metadata: parentState.metadata.spitChild(gasLimit: 5000, isStatic: false), backend: backend)
+                    let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
                     childState.parent = parentState
 
                     // Storage slot in parent is warm for the child as well
@@ -1760,13 +1754,13 @@ final class MemoryStateSpec: QuickSpec {
                 it("reads the grandparent's balance and account flags through an untouched parent") {
                     for fork in HardFork.allCases {
                         let backend = MockBackend()
-                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        let state = MemoryState(backend: backend, hardFork: fork)
                         state.deposit(address: backend.sender, value: U256(from: 1000))
                         state.setCreated(address: addr1)
                         state.setDeleted(address: addr2)
 
-                        state.enter(gasLimit: 0, isStatic: false)
-                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(isStatic: false)
+                        state.enter(isStatic: false)
 
                         expect(state.basic(address: backend.sender).balance).to(equal(U256(from: 4003)))
                         expect(backend.basicRequests).to(equal([backend.sender]))
@@ -1777,15 +1771,58 @@ final class MemoryStateSpec: QuickSpec {
                     }
                 }
 
+                it("copies the grandparent's account on the first write through an untouched parent") {
+                    let code: [UInt8] = [0xfe]
+                    let hash = code.withUnsafeBytes { Keccak256.hash($0) }
+                    for fork in HardFork.allCases {
+                        let detail = "fork \(fork)"
+                        let backend = MockBackend()
+                        let sender = backend.sender
+                        let state = MemoryState(backend: backend, hardFork: fork)
+                        state.deposit(address: sender, value: U256(from: 1000))
+                        let increment = state.incNonce(address: sender)
+                        expect(increment).to(beSuccess(), description: detail)
+                        state.setCode(address: sender, code: code)
+                        state.resetStorage(address: sender)
+                        backend.basicRequests = []
+
+                        state.enter(isStatic: false)
+                        state.enter(isStatic: false)
+                        state.deposit(address: sender, value: U256(from: 1))
+
+                        let original = BasicAccount(balance: U256(from: 4003), nonce: 11)
+                        let updated = BasicAccount(balance: U256(from: 4004), nonce: 11)
+                        expect(state.accounts[sender]?.basic).to(equal(updated), description: detail)
+                        expect(state.accounts[sender]?.code).to(equal(code), description: detail)
+                        expect(state.accounts[sender]?.codeHash).to(equal(hash), description: detail)
+                        expect(state.accounts[sender]?.reset).to(beFalse(), description: detail)
+                        expect(state.parent?.accounts[sender]).to(beNil(), description: detail)
+                        expect(state.parent?.parent?.accounts[sender]?.basic).to(equal(original), description: detail)
+
+                        state.exitCommit()
+                        expect(state.accounts[sender]?.basic).to(equal(updated), description: detail)
+                        expect(state.parent?.accounts[sender]?.basic).to(equal(original), description: detail)
+
+                        state.exitCommit()
+                        expect(state.basic(address: sender)).to(equal(updated), description: detail)
+                        expect(state.code(address: sender)).to(equal(code), description: detail)
+                        expect(state.codeHash(address: sender)).to(equal(hash), description: detail)
+                        expect(state.accounts[sender]?.reset).to(beTrue(), description: detail)
+                        expect(backend.basicRequests).to(beEmpty(), description: detail)
+                        expect(backend.codeRequests).to(beEmpty(), description: detail)
+                        expect(backend.codeHashRequests).to(beEmpty(), description: detail)
+                    }
+                }
+
                 it("inherits the grandparent's warm address and exact storage slot from Berlin") {
                     let preBerlin = HardFork.allCases.prefix(while: { $0 != .Berlin })
                     for fork in HardFork.allCases {
-                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        let state = MemoryState(backend: MockBackend(), hardFork: fork)
                         state.metadata.accessAddress(addr1)
                         state.metadata.accessStorage(address: addr2, key: key1)
 
-                        state.enter(gasLimit: 0, isStatic: false)
-                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(isStatic: false)
+                        state.enter(isStatic: false)
 
                         expect(state.isCold(addr1)).to(equal(preBerlin.contains(fork)))
                         expect(state.isCold(addr2)).to(beTrue())
@@ -1797,17 +1834,17 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("inherits a transient slot through an empty parent and after the parent writes a different key") {
                     for fork in HardFork.allCases.drop(while: { $0 != .Cancun }) {
-                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        let state = MemoryState(backend: MockBackend(), hardFork: fork)
                         state.setTStorage(address: addr1, key: key1, value: val1)
-                        state.enter(gasLimit: 0, isStatic: false)
-                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(isStatic: false)
+                        state.enter(isStatic: false)
 
                         expect(state.getTStorage(address: addr1, key: key1)).to(equal(val1))
                         expect(state.getTStorage(address: addr1, key: key2)).to(equal(H256.ZERO))
 
                         state.exitRevert()
                         state.setTStorage(address: addr1, key: key2, value: val2)
-                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(isStatic: false)
 
                         expect(state.getTStorage(address: addr1, key: key1)).to(equal(val1), description: "\(fork)")
                         expect(state.getTStorage(address: addr1, key: key2)).to(equal(val2), description: "\(fork)")
@@ -1817,10 +1854,10 @@ final class MemoryStateSpec: QuickSpec {
                 it("uses the grandparent's cached delegation through an untouched parent") {
                     for fork in HardFork.allCases.drop(while: { $0 != .Prague }) {
                         let backend = MockBackend()
-                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        let state = MemoryState(backend: backend, hardFork: fork)
                         state.metadata.addAuthority(authority: addr1, address: addr2)
-                        state.enter(gasLimit: 0, isStatic: false)
-                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(isStatic: false)
+                        state.enter(isStatic: false)
 
                         expect(state.getAuthorityTarget(authority: addr1)).to(equal(addr2))
                         expect(backend.codeRequests).to(beEmpty())
@@ -1830,18 +1867,18 @@ final class MemoryStateSpec: QuickSpec {
                 it("reads the nearest values and rolls back an inner commit when the outer frame reverts") {
                     for fork in HardFork.allCases.drop(while: { $0 != .Prague }) {
                         let backend = MockBackend()
-                        let state = MemoryState(gasLimit: 0, backend: backend, hardFork: fork)
+                        let state = MemoryState(backend: backend, hardFork: fork)
                         let authority = backend.coinBase
                         state.deposit(address: addr1, value: U256(from: 10))
                         state.setTStorage(address: addr1, key: key1, value: val1)
                         state.metadata.addAuthority(authority: authority, address: addr1)
 
-                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(isStatic: false)
                         state.deposit(address: addr1, value: U256(from: 20))
                         state.setTStorage(address: addr1, key: key1, value: val2)
                         state.metadata.addAuthority(authority: authority, address: addr2)
 
-                        state.enter(gasLimit: 0, isStatic: false)
+                        state.enter(isStatic: false)
                         expect(state.basic(address: addr1).balance).to(equal(U256(from: 30)))
                         expect(state.getTStorage(address: addr1, key: key1)).to(equal(val2))
                         expect(state.getAuthorityTarget(authority: authority)).to(equal(addr2))
@@ -1877,20 +1914,21 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should swap state correctly on enter") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     state.log(address: addr1, topics: [], data: [1, 2, 3])
-                    state.enter(gasLimit: 5000, isStatic: false)
+                    state.enter(isStatic: false)
 
                     expect(state.parent).toNot(beNil())
                     expect(state.logs).to(beEmpty()) // New substate has empty logs
                     expect(state.parent?.logs.count).to(equal(1)) // Old logs moved to parent
-                    expect(state.metadata.gasometer.limit).to(equal(5000))
+                    expect(state.metadata.depth).to(equal(0))
+                    expect(state.parent?.metadata.depth).to(beNil())
                 }
 
                 it("should restore and merge state on exitCommit") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    state.enter(gasLimit: 8000, isStatic: false)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
+                    state.enter(isStatic: false)
 
                     state.log(address: addr1, topics: [], data: [0xaa])
                     state.setCreated(address: addr2)
@@ -1902,33 +1940,21 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.isCreated(addr2)).to(beTrue())
                 }
 
-                let exits: [(name: String, apply: @Sendable (MemoryState) -> Void, remaining: UInt64, refund: Int64, keepsChild: Bool)] = [
-                    ("exitCommit", { $0.exitCommit() }, 900, 35, true),
-                    ("exitRevert", { $0.exitRevert() }, 900, 10, false),
-                    ("exitDiscard", { $0.exitDiscard() }, 600, 10, false),
+                let exits: [(name: String, apply: @Sendable (MemoryState) -> Void, keepsChild: Bool)] = [
+                    ("exitCommit", { $0.exitCommit() }, true),
+                    ("exitRevert", { $0.exitRevert() }, false),
                 ]
                 for exit in exits {
-                    it("preserves the correct gas, refund, warm entries and deletions after \(exit.name)") {
+                    it("preserves the correct warm entries and deletions after \(exit.name)") {
                         let journalForks = HardFork.allCases.drop(while: { $0 != .Berlin })
                         for fork in HardFork.allCases {
                             let detail = "fork \(fork)"
-                            var parentGas = Gas(limit: 1000)
-                            parentGas.recordRefund(refund: 10)
-                            let parent = MemoryState.Metadata(gasometer: parentGas, hardFork: fork)
-                            let state = MemoryState(metadata: parent, backend: MockBackend())
+                            let state = MemoryState(backend: MockBackend(), hardFork: fork)
                             state.metadata.accessAddress(addr1)
                             state.metadata.accessStorage(address: addr1, key: key1)
                             state.setDeleted(address: addr1)
 
-                            let reserved = state.metadata.calcGasLimitAndRecord(targetGas: 400)
-                            state.enter(gasLimit: reserved, isStatic: false)
-                            var childGas = state.metadata.gasometer
-                            _ = childGas.recordCost(cost: 100)
-                            childGas.recordRefund(refund: 25)
-                            state.metadata = MemoryState.Metadata(
-                                gasometer: childGas, isStatic: state.metadata.isStatic,
-                                depth: state.metadata.depth, hardFork: state.metadata.hardFork
-                            )
+                            state.enter(isStatic: false)
                             state.metadata.accessAddress(addr2)
                             state.metadata.accessStorage(address: addr1, key: key2)
                             state.setDeleted(address: addr2)
@@ -1938,8 +1964,6 @@ final class MemoryStateSpec: QuickSpec {
                             let hasJournal = journalForks.contains(fork)
                             expect(state.metadata.hardFork).to(equal(fork), description: detail)
                             expect(state.parent).to(beNil(), description: detail)
-                            expect(state.metadata.gasometer.remaining).to(equal(exit.remaining), description: detail)
-                            expect(state.metadata.gasometer.refunded).to(equal(exit.refund), description: detail)
                             expect(state.isCold(addr1)).to(equal(!hasJournal), description: detail)
                             expect(state.isCold(addr2)).to(equal(!(hasJournal && exit.keepsChild)), description: detail)
                             expect(state.isStorageCold(address: addr1, key: key1)).to(equal(!hasJournal), description: detail)
@@ -1952,7 +1976,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should merge accounts, storages, tstorages on exitCommit and clear storages for reset accounts") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     // Pre-populate parent with data that should be merged/overwritten by child
                     state.accounts[addr1] = StateAccount(basic: BasicAccount(balance: U256(from: 100), nonce: 1), code: nil, reset: false)
@@ -1960,7 +1984,7 @@ final class MemoryStateSpec: QuickSpec {
                     state.setTStorage(address: addr1, key: key1, value: val1)
                     state.setDeleted(address: addr1)
 
-                    state.enter(gasLimit: 8000, isStatic: false)
+                    state.enter(isStatic: false)
 
                     // Substate: same address with reset flag, must clear parent storage on exit
                     state.accounts[addr1] = StateAccount(basic: BasicAccount(balance: U256(from: 200), nonce: 2), code: nil, reset: true)
@@ -1996,14 +2020,14 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("should merge storages and tstorages with conflict resolution on exitCommit") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     // Parent: storage at addr1[key1]=val1, addr1[key2]=val1, tstorage addr1[key1]=val1
                     state.setStorage(address: addr1, key: key1, value: val1)
                     state.setStorage(address: addr1, key: key2, value: val1)
                     state.setTStorage(address: addr1, key: key1, value: val1)
 
-                    state.enter(gasLimit: 8000, isStatic: false)
+                    state.enter(isStatic: false)
 
                     // Substate: same address, no reset flag => parent storage NOT cleared
                     // - same key (key1): conflict, child wins
@@ -2021,14 +2045,8 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.tstorages[addr1]?[key1]).to(equal(val2))
                 }
 
-                it("should restore parent state on exitRevert and merge gas stipend only") {
-                    let backend = MockBackend()
-
-                    // Spend some parent gas so remaining < limit and stipend doesn't get clamped
-                    var parentGas = Gas(limit: 10000)
-                    _ = parentGas.recordCost(cost: 5000) // 5000 left
-                    let parentMetadata = MemoryState.Metadata(gasometer: parentGas, isStatic: false, depth: nil, hardFork: .Berlin)
-                    let state = MemoryState(metadata: parentMetadata, backend: backend)
+                it("restores the parent journal on exitRevert") {
+                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
 
                     // Parent state: log, account, storage, deletes
                     state.log(address: addr1, topics: [], data: [0x01])
@@ -2036,18 +2054,13 @@ final class MemoryStateSpec: QuickSpec {
                     state.setStorage(address: addr1, key: key1, value: val1)
                     state.setDeleted(address: addr1)
 
-                    state.enter(gasLimit: 4000, isStatic: false)
+                    state.enter(isStatic: false)
 
                     // Substate work that must be discarded on revert
                     state.log(address: addr2, topics: [], data: [0x02])
                     state.accounts[addr2] = StateAccount(basic: BasicAccount(balance: U256(from: 999), nonce: 0), code: nil, reset: false)
                     state.setStorage(address: addr2, key: key1, value: val2)
                     state.setCreated(address: addr2)
-
-                    // Use some gas in substate so swallowRevert merges only stipend
-                    var subGas = Gas(limit: 4000)
-                    _ = subGas.recordCost(cost: 1000) // 3000 left
-                    state.metadata = MemoryState.Metadata(gasometer: subGas, isStatic: false, depth: 0, hardFork: .Berlin)
 
                     state.exitRevert()
 
@@ -2062,52 +2075,11 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.accounts[addr1]?.basic.balance).to(equal(U256(from: 100)))
                     expect(state.storages[addr1]?[key1]).to(equal(val1))
                     expect(state.deletes).to(contain(addr1))
-                    // Gas stipend merged: parent (5000) + substate remaining (3000) = 8000
-                    expect(state.metadata.gasometer.remaining).to(equal(8000))
-                }
-
-                it("should restore parent state on exitDiscard without merging gas") {
-                    let backend = MockBackend()
-
-                    var parentGas = Gas(limit: 10000)
-                    _ = parentGas.recordCost(cost: 5000) // 5000 left
-                    let parentMetadata = MemoryState.Metadata(gasometer: parentGas, isStatic: false, depth: nil, hardFork: .Berlin)
-                    let state = MemoryState(metadata: parentMetadata, backend: backend)
-
-                    state.log(address: addr1, topics: [], data: [0x01])
-                    state.accounts[addr1] = StateAccount(basic: BasicAccount(balance: U256(from: 100), nonce: 0), code: nil, reset: false)
-                    state.setStorage(address: addr1, key: key1, value: val1)
-
-                    state.enter(gasLimit: 4000, isStatic: false)
-
-                    // Substate work that must be discarded on discard
-                    state.log(address: addr2, topics: [], data: [0x02])
-                    state.accounts[addr2] = StateAccount(basic: BasicAccount(balance: U256(from: 50), nonce: 0), code: nil, reset: false)
-                    state.setStorage(address: addr2, key: key1, value: val2)
-                    state.setCreated(address: addr2)
-
-                    var subGas = Gas(limit: 4000)
-                    _ = subGas.recordCost(cost: 1000)
-                    state.metadata = MemoryState.Metadata(gasometer: subGas, isStatic: false, depth: 0, hardFork: .Berlin)
-
-                    state.exitDiscard()
-
-                    expect(state.parent).to(beNil())
-                    // Substate work fully discarded
-                    expect(state.logs.count).to(equal(1))
-                    expect(state.accounts[addr2]).to(beNil())
-                    expect(state.storages[addr2]).to(beNil())
-                    expect(state.creates.contains(addr2)).to(beFalse())
-                    // Parent state preserved
-                    expect(state.accounts[addr1]?.basic.balance).to(equal(U256(from: 100)))
-                    expect(state.storages[addr1]?[key1]).to(equal(val1))
-                    // Discard does not merge gas back from the substate (parent had 5000 remaining)
-                    expect(state.metadata.gasometer.remaining).to(equal(5000))
                 }
 
                 it("exitCommit on root substate triggers fatalError") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.parent).to(beNil())
                     expect(captureStandardError {
                         expect { state.exitCommit() }.to(throwAssertion())
@@ -2116,20 +2088,11 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("exitRevert on root substate triggers fatalError") {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
                     expect(state.parent).to(beNil())
                     expect(captureStandardError {
                         expect { state.exitRevert() }.to(throwAssertion())
                     }).to(contain("Cannot revert on root substate"))
-                }
-
-                it("exitDiscard on root substate triggers fatalError") {
-                    let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 10000, backend: backend, hardFork: .Berlin)
-                    expect(state.parent).to(beNil())
-                    expect(captureStandardError {
-                        expect { state.exitDiscard() }.to(throwAssertion())
-                    }).to(contain("Cannot discard on root substate"))
                 }
             }
         }

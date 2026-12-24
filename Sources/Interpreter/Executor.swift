@@ -8,7 +8,11 @@ public final class Executor {
     static let callStackLimit: UInt = 1024
     /// Current substate. `enter`/`exit` keep the object identity, so the reference never changes.
     let state: MemoryState
-    /// Hard fork of the whole execution, read from the current frame's metadata and passed explicitly to every runtime.
+    /// Pays intrinsic gas, holds transaction refunds and reserves the top-level execution budget.
+    /// Once a machine starts, only its own meter pays for opcodes and memory.
+    var gasometer: Gas
+
+    /// Hard fork of the whole execution, passed explicitly to each runtime.
     var hardFork: HardFork {
         state.metadata.hardFork
     }
@@ -32,9 +36,11 @@ public final class Executor {
     ///
     /// - Parameters:
     ///   - state: The transaction state whose metadata selects the execution rules.
+    ///   - gasLimit: Transaction gas limit before intrinsic gas is charged.
     ///   - memoryLimit: The maximum memory size in bytes for each machine created by this executor.
-    init(state: MemoryState, memoryLimit: Int = Int.max) {
+    init(state: MemoryState, gasLimit: UInt64, memoryLimit: Int = Int.max) {
         self.state = state
+        self.gasometer = Gas(limit: gasLimit)
         self.memoryLimit = memoryLimit
     }
 
@@ -50,6 +56,11 @@ public final class Executor {
         return !hardFork.isSpuriousDragon() || !state.isEmpty(address: address)
     }
 
+    /// Charge the transaction once, before preparing any frames. Only the root retains the calldata floor.
+    func recordTransaction(cost: TransactionCost) -> Result<Void, Machine.ExitError> {
+        gasometer.recordTransaction(cost: cost, hardFork: hardFork)
+    }
+
     /// Records the intrinsic gas of a contract-creation transaction before warming its access list.
     /// The caller validates the initcode size before this step (EIP-3860). This charge applies at
     /// transaction entry only. CREATE and CREATE2 instructions pay their own opcode costs.
@@ -57,14 +68,14 @@ public final class Executor {
     /// - Returns: `.failure(.OutOfGas)` if the budget or calldata floor check fails.
     func recordCreateTransactionCost(initCode: [UInt8], accessList: [AccessListItem]) -> Result<Void, Machine.ExitError> {
         let cost = GasCost.createTransactionCost(data: initCode, accessList: accessList)
-        return state.metadata.recordTransaction(cost: cost)
+        return recordTransaction(cost: cost)
     }
 
     /// Gas payable for the transaction once the top-level frame has closed.
     /// Cap the refund on a snapshot so reading the result preserves the root's refund counter.
     /// The EIP-7623 floor applies after the refund and never reduces the gas available to a frame.
     func usedGas() -> UInt64 {
-        var gasometer = state.metadata.gasometer
+        var gasometer = self.gasometer
         gasometer.setFinalRefund(isLondon: hardFork.isLondon())
         // The capped refund is nonnegative and cannot exceed the gas spent.
         return max(gasometer.spent - UInt64(gasometer.refunded), gasometer.floorGas)
@@ -174,10 +185,11 @@ public final class Executor {
 
         // Merge all step 4 addresses into the transaction journal, including those from rejected entries.
         state.metadata.accessAddresses(warmAuthority)
-        state.metadata.recordAuthorityRefund(refundedAccounts: refundedAccounts)
+        // This refund survives a revert or exceptional halt of the top-level call.
+        gasometer.recordAuthorityRefund(refundedAccounts: refundedAccounts)
     }
 
-    /// Returns the code for a top-level call, resolving one delegation level from Prague onward.
+    /// Returns the code for a call, resolving one delegation level from Prague onward.
     /// The delegate is warmed in the current substate; its code is returned without following further delegations.
     ///
     /// - Parameter codeAddress: The account whose code is requested.
@@ -195,42 +207,63 @@ public final class Executor {
         }
     }
 
-    /// Prepares a top-level bytecode call with up to `targetGas`, capped at the parent's remaining gas.
-    /// This path supports calls whose recipient and any delegation target are outside the precompile set.
-    /// On success the caller owns the unstarted runtime and must close the open substate.
-    /// A depth or transfer failure reverts the child, restores its reserved gas and returns an empty output.
+    /// Reserves the top-level call's budget from the transaction and returns it in full if preparation fails.
+    /// On success the caller owns the unstarted runtime and must settle the frame when execution ends.
     func callInner(
         codeAddress: H160, transfer: Transfer, input: consuming [UInt8], targetGas: UInt64, context: Machine.Context
     ) -> Capture<(reason: Machine.ExitReason, output: [UInt8]), TaggedRuntime> {
-        let gasLimit = state.metadata.calcGasLimitAndRecord(targetGas: targetGas)
-        // Resolve delegation in the parent so the child sees a warm target on its first access.
-        // Reverting the child preserves that parent entry.
+        let gasLimit = gasometer.calcGasLimitAndRecord(targetGas: targetGas)
+        let result = prepareCall(codeAddress: codeAddress, transfer: transfer, input: input, gasLimit: gasLimit, context: context)
+        if case .Exit = result {
+            gasometer.returnGas(remaining: gasLimit)
+        }
+
+        return result
+    }
+
+    /// Prepares a bytecode call without charging a second time. The transaction reserves the top-level
+    /// budget; a nested CALL pays from the parent machine instead. On rejection no child journal exists
+    /// and the caller must return the budget to the same meter. Precompiles are not dispatched here.
+    func prepareCall(
+        codeAddress: H160, transfer: Transfer, input: consuming [UInt8], gasLimit: UInt64, context: Machine.Context
+    ) -> Capture<(reason: Machine.ExitReason, output: [UInt8]), TaggedRuntime> {
+        // Delegation warms the target in the caller, even if depth or funds prevent entry.
         let code = authorityCode(codeAddress: codeAddress)
 
-        state.enter(gasLimit: gasLimit, isStatic: false)
-        state.touch(address: context.targetAddress)
-
+        // Check the parent's depth before entry: the child would run at depth + 1.
         if let depth = state.metadata.depth {
-            if depth > Self.callStackLimit {
-                state.exitRevert()
+            if depth >= Self.callStackLimit {
                 return .Exit((.Error(.CallTooDeep), []))
             }
         }
-        if case .failure(let error) = state.transfer(transfer: transfer) {
-            state.exitRevert()
+
+        if case .failure(let error) = state.enterCall(transfer: transfer) {
             return .Exit((.Error(error), []))
         }
 
-        // Precompile dispatch belongs here, before creating a bytecode runtime.
+        state.touch(address: context.targetAddress)
+
         let runtime = Runtime(code: code, data: input, gasLimit: gasLimit, memoryLimit: memoryLimit,
                               context: context, handler: self, hardFork: hardFork)
+
         return .Trap(TaggedRuntime(kind: .Call(codeAddress), inner: runtime))
+    }
+
+    /// Closes a started call and settles its gas against the transaction or the immediate parent machine.
+    /// REVERT and exceptional halts both roll back the journal, but only REVERT returns unused gas.
+    func exitSubstateForCall(reason: Machine.ExitReason, gas: borrowing Gas, parentGas: inout Gas) {
+        if case .Success = reason {
+            state.exitCommit()
+        } else {
+            state.exitRevert()
+        }
+        parentGas.recordChildGas(childGas: gas, reason: reason)
     }
 }
 
 extension Executor: InterpreterHandler {
     public func beforeOpcodeExecution(machine: Machine, opcode: Opcode?) -> Machine.ExitError? {
-        // Opcode handlers charge Machine.gas; charging here would count it twice.
+        // Opcode handlers already charge the frame's gasometer through Machine.gas.
         return nil
     }
 

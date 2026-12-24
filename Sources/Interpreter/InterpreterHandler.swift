@@ -20,7 +20,7 @@ public protocol InterpreterHandler {
     ///
     /// Opcodes record a cold address before charging for the access. Subsequent accesses in this
     /// frame and its children use the warm price. On commit the parent inherits the entry.
-    /// A revert or discard drops the frame's additions and preserves addresses warmed by its parent.
+    /// Rolling back the frame drops its additions and preserves addresses warmed by its parent.
     /// Before Berlin there is no journal to update.
     ///
     /// - Parameter address: The account to mark as accessed.
@@ -33,8 +33,8 @@ public protocol InterpreterHandler {
     ///   Before Berlin every slot is cold and both opcodes use their fork's pricing without this status.
     func isCold(address: H160, index: H256) -> Bool
     /// Records a cold storage slot in the current frame before charging its access cost.
-    /// Children inherit the entry. Commit merges it into the parent, while revert or discard
-    /// drops additions made by the child. Before Berlin there is no journal to update.
+    /// Children inherit the entry. Commit merges it into the parent; rolling back the child drops
+    /// only its own additions. Before Berlin there is no journal to update.
     func warmTarget(address: H160, index: H256)
     /// Get environmental account balance for given address.
     func balance(address: H160) -> U256

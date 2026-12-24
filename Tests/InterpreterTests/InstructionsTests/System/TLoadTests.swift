@@ -197,8 +197,8 @@ final class InstructionTLoadSpec: QuickSpec {
             it("reads existing MemoryState transient storage independently of persistent storage") {
                 let backend = MockBackend()
                 backend.storages[address] = [key: .MAX]
-                let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Cancun)
-                let handler = Executor(state: state)
+                let state = MemoryState(backend: backend, hardFork: .Cancun)
+                let handler = Executor(state: state, gasLimit: 1000)
                 for value: H256? in [nil, .ZERO, key, .MAX] {
                     if let value {
                         state.setTStorage(address: address, key: key, value: value)
