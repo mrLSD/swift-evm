@@ -245,8 +245,8 @@ final class InstructionTStoreSpec: QuickSpec {
             it("stores, overwrites and clears slots that TLOAD reads back without touching persistent storage") {
                 let backend = MockBackend()
                 backend.storages[address] = [key: .MAX]
-                let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Cancun)
-                let handler = Executor(state: state)
+                let state = MemoryState(backend: backend, hardFork: .Cancun)
+                let handler = Executor(state: state, gasLimit: 1000)
                 let other = H256(from: (0 ..< 32).map { UInt8(0xff - $0) })
                 let stored = U256(from: 0x1234)
                 let push32: (H256) -> [UInt8] = { [Opcode.PUSH32.rawValue] + $0.BYTES }
@@ -276,10 +276,11 @@ final class InstructionTStoreSpec: QuickSpec {
             it("keeps a nested write only when the substate commits, as TLOAD observes") {
                 for ending in [Opcode.STOP, .REVERT, .INVALID] {
                     let backend = MockBackend()
-                    let state = MemoryState(gasLimit: 1000, backend: backend, hardFork: .Cancun)
-                    let handler = Executor(state: state)
+                    let state = MemoryState(backend: backend, hardFork: .Cancun)
+                    let handler = Executor(state: state, gasLimit: 1000)
                     state.setTStorage(address: address, key: key, value: key)
-                    state.enter(gasLimit: 106, isStatic: false)
+                    expect(handler.gasometer.recordCost(cost: 106)).to(beTrue())
+                    state.enter(isStatic: false)
                     let code: [UInt8] = [Opcode.TSTORE.rawValue, Opcode.PUSH1.rawValue, 0, Opcode.PUSH1.rawValue, 0, ending.rawValue]
                     let m = Machine(data: [], code: code, gasLimit: 106, memoryLimit: 0,
                                     context: Self.context, handler: handler, hardFork: .Cancun)
@@ -294,17 +295,20 @@ final class InstructionTStoreSpec: QuickSpec {
                     switch ending {
                     case .STOP:
                         expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-                        state.exitCommit()
                         kept = .MAX
                     case .REVERT:
                         expect(m.machineStatus).to(equal(.Exit(.Revert)))
-                        state.exitRevert()
                         kept = key
                     default:
                         expect(m.machineStatus).to(equal(.Exit(.Error(.InvalidOpcode(ending.rawValue)))))
-                        state.exitDiscard()
                         kept = key
                     }
+                    guard case let .Exit(reason) = m.machineStatus else {
+                        fail("Expected TSTORE frame to exit")
+                        continue
+                    }
+                    handler.exitSubstateForCall(reason: reason, gas: m.gas, parentGas: &handler.gasometer)
+                    expect(handler.gasometer.remaining).to(equal(894))
 
                     let reader = Machine(data: [], code: [Opcode.TLOAD.rawValue], gasLimit: 100, memoryLimit: 0,
                                          context: Self.context, handler: handler, hardFork: .Cancun)

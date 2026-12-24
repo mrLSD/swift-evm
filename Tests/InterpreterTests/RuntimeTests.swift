@@ -11,13 +11,13 @@ final class RuntimeSpec: QuickSpec {
                 let context = Machine.Context(targetAddress: H160.MAX, callerAddress: H160(l0: 0, l1: 0, l2: 1), callValue: U256(from: 7))
                 let handler = TestHandler()
                 let runtime = Runtime(
-                    code: [0xFE], data: [0xAB, 0xCD], gasLimit: 41, memoryLimit: 64,
+                    code: [0xFE], data: [0xAB, 0xCD], gasLimit: 50, memoryLimit: 64,
                     context: context, handler: handler, hardFork: .Frontier
                 )
                 let machine = runtime.machine
                 expect(machine.code).to(equal([0xFE]))
                 expect(machine.data).to(equal([0xAB, 0xCD]))
-                expect(machine.gas.remaining).to(equal(41))
+                expect(machine.gas).to(equal(Gas(limit: 50)))
                 expect(machine.context.targetAddress).to(equal(context.targetAddress))
                 expect(machine.context.callerAddress).to(equal(context.callerAddress))
                 expect(machine.context.callValue).to(equal(context.callValue))
@@ -34,8 +34,8 @@ final class RuntimeSpec: QuickSpec {
             it("passes the selected hard fork to the machine") {
                 for fork in HardFork.allCases {
                     let runtime = Runtime(
-                        code: [], data: [], gasLimit: 0, memoryLimit: 0, context: TestMachine.defaultContext(),
-                        handler: TestHandler(), hardFork: fork
+                        code: [], data: [], gasLimit: 0, memoryLimit: 0,
+                        context: TestMachine.defaultContext(), handler: TestHandler(), hardFork: fork
                     )
                     expect(runtime.machine.hardFork).to(equal(fork), description: "fork \(fork)")
                 }

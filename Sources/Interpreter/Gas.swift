@@ -48,24 +48,65 @@ public struct Gas: Equatable, Sendable {
         return .success(())
     }
 
-    /// Records a refund gas value.
-    ///
-    /// `refund` can be negative but `self.refunded` should always be positive
-    /// at the end of transact.
+    /// Credits the EIP-7702 refund for accepted entries whose authority was nonempty before each update.
+    /// Each such entry refunds the difference between the upfront charge and the authorization's base cost.
+    /// This adds to the transaction refund counter without changing the gas available for execution.
+    /// The credit fits in `Int64`: each entry refunds at most half its upfront charge against the `UInt64` gas limit.
+    mutating func recordAuthorityRefund(refundedAccounts: Int) {
+        let refundPerAccount = GasConstant.GAS_PER_EMPTY_ACCOUNT_COST - GasConstant.GAS_PER_AUTH_BASE_COST
+        recordRefund(refund: Int64(refundedAccounts) * Int64(refundPerAccount))
+    }
+
+    /// A frame can reverse a storage refund earned by its parent, so the delta is signed.
     @inline(__always)
     mutating func recordRefund(refund: Int64) {
         self.refunded += refund
     }
 
-    /// Records a stipend gas value.
+    /// Reserves the execution gas budget for a top-level call.
+    ///
+    /// Caps the requested limit at the remaining gas and deducts the reserved amount from the
+    /// transaction's gasometer, preventing the same gas from being allocated to another call.
+    /// The returned budget initializes the child's gasometer. The EIP-150 63/64 cap and the
+    /// value-transfer stipend do not apply to this top-level reservation.
+    /// A zero request or an empty gasometer returns zero without changing the remaining gas.
+    ///
+    /// - Parameter targetGas: The requested gas limit for the call.
+    /// - Returns: The smaller of `targetGas` and the gas remaining before the reservation.
+    mutating func calcGasLimitAndRecord(targetGas: UInt64) -> UInt64 {
+        let gasLimit = min(targetGas, remaining)
+        // The reservation cannot exceed the remaining gas, so the charge cannot fail.
+        _ = recordCost(cost: gasLimit)
+        return gasLimit
+    }
+
+    /// Returns a call's unused budget, including any unspent value-transfer stipend.
+    ///
+    /// - Precondition: Return each budget at most once, to the meter that paid for it.
+    ///   The payer has already spent the forwarded gas and, for a value transfer, a charge larger
+    ///   than the stipend. Thus `amount <= limit - remaining`, so the sum stays within the gas limit.
+    ///   The payer's own memory expansion cost is not part of the budget and remains spent.
+    ///
+    /// The addition traps on `UInt64` overflow but does not check the gas limit. A limit check could
+    /// not prove that a budget is returned only once, because a repeated return may still fit in the
+    /// gas already spent. Clamping to `limit` could hide that error, and failing with `OutOfGas` would
+    /// make it look like an ordinary execution result.
     @inline(__always)
-    mutating func recordStipend(stipend: UInt64) {
-        let (newRemaining, overflow) = self.remaining.addingReportingOverflow(stipend)
-        if overflow || newRemaining > self.limit {
-            // Clamp to the gas limit to preserve the invariant `remaining <= limit`
-            self.remaining = self.limit
-        } else {
-            self.remaining = newRemaining
+    mutating func returnGas(remaining amount: UInt64) {
+        remaining += amount
+    }
+
+    /// Settle a started child once. REVERT gives back gas, but rolls back the signed refund
+    /// along with the child's writes. An exceptional halt burns the entire frame budget.
+    mutating func recordChildGas(childGas child: borrowing Gas, reason: Machine.ExitReason) {
+        switch reason {
+        case .Success:
+            returnGas(remaining: child.remaining)
+            recordRefund(refund: child.refunded)
+        case .Revert:
+            returnGas(remaining: child.remaining)
+        case .Error, .Fatal:
+            break
         }
     }
 

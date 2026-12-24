@@ -143,7 +143,9 @@ final class InstructionSStoreSpec: QuickSpec {
             }
 
             it("enforces the stipend sentry from Istanbul before reads or warming") {
-                for fork in HardFork.allCases.drop(while: { $0 != .Istanbul }) {
+                let forks = HardFork.allCases.drop(while: { $0 != .Istanbul })
+                expect(forks.first).to(equal(.Istanbul))
+                for fork in forks {
                     for budget: UInt64 in [0, 2299, 2300, 2301] {
                         for warm in [false, true] {
                             let m = TestMachine.machine(opcode: .SSTORE, gasLimit: budget, context: Self.context, hardFork: fork)
@@ -182,6 +184,40 @@ final class InstructionSStoreSpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
                 expect((m.handler as! TestHandler).storageRequests.count).to(equal(1))
                 expect((m.handler as! TestHandler).originalStorageRequests).to(beEmpty())
+            }
+
+            it("checks the gas left after both pushes against the EIP-2200 stipend") {
+                let forks = HardFork.allCases.drop(while: { $0 != .Istanbul })
+                expect(forks.first).to(equal(.Istanbul))
+                expect(forks.dropFirst().first).to(equal(.Berlin))
+                // Both limits exceed the stipend. The two PUSH1s leave 2300 or 2301 for a zero-to-zero write.
+                let code: [UInt8] = [Opcode.PUSH1.rawValue, 0, Opcode.PUSH1.rawValue, 0, Opcode.SSTORE.rawValue]
+                for fork in forks {
+                    for limit: UInt64 in [2306, 2307] {
+                        let detail = "fork \(fork), limit \(limit)"
+                        let handler = TestHandler()
+                        let m = Machine(data: [], code: code, gasLimit: limit, memoryLimit: 0,
+                                        context: Self.context, handler: handler, hardFork: fork)
+                        m.evalLoop()
+
+                        expect(m.gas.refunded).to(equal(0), description: detail)
+                        if limit == 2306 {
+                            expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))), description: detail)
+                            expect(m.gas.remaining).to(equal(2300), description: detail)
+                            expect(m.stack.data).to(equal([.ZERO, .ZERO]), description: detail)
+                            expect(handler.isStorageColdRequests).to(beEmpty(), description: detail)
+                            expect(handler.warmStorageRequests).to(beEmpty(), description: detail)
+                            expect(handler.originalStorageRequests).to(beEmpty(), description: detail)
+                            expect(handler.storageRequests).to(beEmpty(), description: detail)
+                            expect(handler.setStorageRequests).to(beEmpty(), description: detail)
+                        } else {
+                            expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                            expect(m.gas.remaining).to(equal(fork == .Istanbul ? 1501 : 101), description: detail)
+                            expect(m.stack.data).to(beEmpty(), description: detail)
+                            expect(handler.setStorageRequests.count).to(equal(1), description: detail)
+                        }
+                    }
+                }
             }
 
             it("does not write or grant a clearing refund when gas is one short") {
@@ -243,11 +279,11 @@ final class InstructionSStoreSpec: QuickSpec {
             it("uses a negative frame refund when restoring a slot cleared by a parent") {
                 let backend = MockBackend()
                 backend.storages[address] = [key: .MAX]
-                let state = MemoryState(gasLimit: 2301, backend: backend, hardFork: .London)
-                let handler = Executor(state: state)
+                let state = MemoryState(backend: backend, hardFork: .London)
+                let handler = Executor(state: state, gasLimit: 2301)
                 state.setStorage(address: address, key: key, value: .ZERO)
                 handler.warmTarget(address: address, index: key)
-                state.enter(gasLimit: 2301, isStatic: false)
+                state.enter(isStatic: false)
                 let m = Machine(data: [], code: [Opcode.SSTORE.rawValue], gasLimit: 2301, memoryLimit: 0,
                                 context: Self.context, handler: handler, hardFork: .London)
                 expect(m.stack.push(value: .MAX)).to(beSuccess())
@@ -301,8 +337,8 @@ final class InstructionSStoreSpec: QuickSpec {
             it("writes through MemoryState and keeps the transaction original across repeated writes") {
                 let backend = MockBackend()
                 backend.storages[address] = [key: .MAX]
-                let state = MemoryState(gasLimit: 100000, backend: backend, hardFork: .London)
-                let handler = Executor(state: state)
+                let state = MemoryState(backend: backend, hardFork: .London)
+                let handler = Executor(state: state, gasLimit: 100000)
                 let pushKey = [Opcode.PUSH32.rawValue] + key.BYTES
                 var code = [Opcode.PUSH1.rawValue, 0] + pushKey + [Opcode.SSTORE.rawValue]
                 code.append(Opcode.PUSH32.rawValue)
@@ -327,11 +363,11 @@ final class InstructionSStoreSpec: QuickSpec {
                 backend.storages[address] = [key: .MAX]
                 let cases: [(key: H256, original: H256, refund: Int64)] = [(key, .MAX, 2800), (.ZERO, .ZERO, 19900)]
                 for item in cases {
-                    let lower = MemoryState(gasLimit: 10000, backend: backend, hardFork: .London)
+                    let lower = MemoryState(backend: backend, hardFork: .London)
                     let dirty = H256(from: U256(from: 2))
                     lower.setStorage(address: address, key: item.key, value: dirty)
-                    let state = MemoryState(gasLimit: 10000, backend: lower, hardFork: .London)
-                    let executor = Executor(state: state)
+                    let state = MemoryState(backend: lower, hardFork: .London)
+                    let executor = Executor(state: state, gasLimit: 10000)
                     let m = Machine(data: [], code: [Opcode.SSTORE.rawValue], gasLimit: 10000, memoryLimit: 0,
                                     context: Self.context, handler: executor, hardFork: .London)
                     expect(m.stack.push(value: U256(from: item.original))).to(beSuccess())

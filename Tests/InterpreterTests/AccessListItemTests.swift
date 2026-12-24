@@ -97,12 +97,12 @@ final class AccessListItemSpec: QuickSpec {
                     expect(forks.first).to(equal(.Berlin))
 
                     for fork in forks {
-                        let state = MemoryState(gasLimit: 0, backend: MockBackend(), hardFork: fork)
+                        let state = MemoryState(backend: MockBackend(), hardFork: fork)
                         let accessList = [
                             AccessListItem(address: account, storageKeys: [key1, key2]),
                             AccessListItem(address: other, storageKeys: []),
                         ]
-                        Executor(state: state).warmAddressesAndStorage(caller: TestHandler.address1, address: TestHandler.address2, accessList: accessList)
+                        Executor(state: state, gasLimit: 0).warmAddressesAndStorage(caller: TestHandler.address1, address: TestHandler.address2, accessList: accessList)
                         let detail = "fork \(fork)"
 
                         expect(state.isCold(account)).to(beFalse(), description: detail)
