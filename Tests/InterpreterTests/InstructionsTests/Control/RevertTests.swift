@@ -15,11 +15,13 @@ final class InstructionRevertSpec: QuickSpec {
                 ]
                 for offset in offsets {
                     for initialized in [false, true] {
-                        let m = TestMachine.machine(opcode: .REVERT, gasLimit: 0)
+                        let m = TestMachine.machine(opcodes: initialized ? [.MSTORE8, .REVERT] : [.REVERT], gasLimit: initialized ? 6 : 0)
                         if initialized {
-                            expect(m.memory.set(offset: 0, value: [0xAB], size: 1)).to(beSuccess())
+                            m.stackPush(value: U256(from: 0xAB))
+                            m.stackPush(value: .ZERO)
+                            m.step()
+                            expect(m.gas.remaining).to(equal(0))
                         }
-                        let memoryLength = m.memory.effectiveLength
                         m.stackPush(value: U256(from: 42))
                         m.stackPush(value: .ZERO)
                         m.stackPush(value: offset)
@@ -28,10 +30,11 @@ final class InstructionRevertSpec: QuickSpec {
                         expect(m.machineStatus).to(equal(.Exit(.Revert)), description: "offset=\(offset)")
                         expect(m.returnRange).to(equal(0 ..< 0))
                         expect(m.memory.get(offset: m.returnRange.lowerBound, size: m.returnRange.count)).to(equal([]))
-                        expect(m.memory.effectiveLength).to(equal(memoryLength))
+                        expect(m.memory.effectiveLength).to(equal(initialized ? 32 : 0))
                         expect(m.memory.get(offset: 0, size: 1)).to(equal([initialized ? 0xAB : 0]))
                         expect(m.gas.remaining).to(equal(0))
-                        expect(m.gas.memoryGas.numWords).to(equal(0))
+                        expect(m.gas.memoryGas.numWords).to(equal(initialized ? 1 : 0))
+                        expect(m.gas.memoryGas.gasCost).to(equal(initialized ? 3 : 0))
                         expect(m.stack.length).to(equal(1))
                         expect(m.stackPop()).to(equal(U256(from: 42)))
                     }
@@ -51,7 +54,7 @@ final class InstructionRevertSpec: QuickSpec {
                 expect(m.memory.effectiveLength).to(equal(0))
             }
 
-            it("with OutOfGas result for index=0") {
+            it("cannot pay for three words when reverting with 33 bytes at offset 32") {
                 let m = TestMachine.machine(opcodes: [Opcode.REVERT], gasLimit: 1, memoryLimit: 1024, hardFork: .Byzantium)
 
                 _ = m.stack.push(value: U256(from: 33))
@@ -132,8 +135,11 @@ final class InstructionRevertSpec: QuickSpec {
             }
 
             it("returns the exact nonempty memory slice across a word boundary") {
-                let m = TestMachine.machine(opcode: .REVERT, gasLimit: 100)
-                expect(m.memory.set(offset: 30, value: [0xAA, 0xBB, 0xCC, 0xDD], size: 4)).to(beSuccess())
+                let m = TestMachine.machine(opcodes: [.MSTORE, .REVERT], gasLimit: 100)
+                m.stackPush(value: U256(from: 0xAABBCCDD))
+                m.stackPush(value: U256(from: 2))
+                m.step()
+                expect(m.gas.remaining).to(equal(91))
                 m.stackPush(value: U256(from: 3))
                 m.stackPush(value: U256(from: 31))
 
@@ -142,7 +148,8 @@ final class InstructionRevertSpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Revert)))
                 expect(m.returnRange).to(equal(31 ..< 34))
                 expect(m.memory.get(offset: m.returnRange.lowerBound, size: m.returnRange.count)).to(equal([0xBB, 0xCC, 0xDD]))
-                expect(m.gas.remaining).to(equal(94))
+                expect(m.gas.remaining).to(equal(91))
+                expect(m.gas.memoryGas.numWords).to(equal(2))
                 expect(m.stack.length).to(equal(0))
             }
 

@@ -41,35 +41,36 @@ final class MLoadSpec: QuickSpec {
                 expect(m.gas.memoryGas.gasCost).to(equal(15))
             }
 
-            it("check stack Int failure is as expected") {
+            it("rejects an offset outside Int before charging gas") {
                 let m = TestMachine.machine(opcode: Opcode.MLOAD, gasLimit: 100)
-                let res = m.memory.set(offset: 31, value: [UInt8](repeating: 3, count: 14), size: 14)
-                expect(res).to(beSuccess())
-                _ = m.stack.push(value: U256(from: [1, 1, 0, 0]))
+                let offset = U256(from: [1, 1, 0, 0])
+                m.stackPush(value: offset)
                 m.evalLoop()
 
                 expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
-                expect(m.stack.length).to(equal(1))
+                expect(m.stack.data).to(equal([offset]))
+                expect(m.memory.effectiveLength).to(equal(0))
                 expect(m.gas.remaining).to(equal(100))
                 expect(m.gas.memoryGas.numWords).to(equal(0))
                 expect(m.gas.memoryGas.gasCost).to(equal(0))
             }
 
-            it("success") {
-                let m = TestMachine.machine(opcode: Opcode.MLOAD, gasLimit: 100)
-                let res = m.memory.set(offset: 31, value: [UInt8](repeating: 3, count: 14), size: 14)
-                expect(res).to(beSuccess())
+            it("charges only the third word when loading past an unaligned MSTORE") {
+                let m = TestMachine.machine(opcodes: [.MSTORE, .MLOAD], gasLimit: 100)
+                let bytes = [UInt8](repeating: 3, count: 14) + [UInt8](repeating: 0, count: 18)
+                m.stackPush(value: U256.fromBigEndian(from: bytes))
+                m.stackPush(value: U256(from: 31))
+                m.step()
+                expect(m.gas.remaining).to(equal(91))
+                expect(m.gas.memoryGas.numWords).to(equal(2))
 
-                _ = m.stack.push(value: U256(from: 33))
+                m.stackPush(value: U256(from: 33))
                 m.evalLoop()
 
                 expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-                let resVal: [UInt8] = try! m.stack.peek(indexFromTop: 0).get().toBigEndian
-                expect(Array(resVal[..<12])).to(equal([UInt8](repeating: 3, count: 12)))
-                expect(Array(resVal[12 ..< 32])).to(equal([UInt8](repeating: 0, count: 20)))
-
-                expect(m.stack.length).to(equal(1))
-                expect(m.gas.remaining).to(equal(88))
+                let expected = [UInt8](repeating: 3, count: 12) + [UInt8](repeating: 0, count: 20)
+                expect(m.stack.data.map(\.toBigEndian)).to(equal([expected]))
+                expect(m.gas.remaining).to(equal(85))
                 expect(m.gas.memoryGas.numWords).to(equal(3))
                 expect(m.gas.memoryGas.gasCost).to(equal(9))
             }

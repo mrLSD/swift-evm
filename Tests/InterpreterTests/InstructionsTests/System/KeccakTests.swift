@@ -39,18 +39,27 @@ final class InstructionKeccakSpec: QuickSpec {
                         let payload = (0 ..< vector.length).map { UInt8(truncatingIfNeeded: $0 * 37 + 11) }
                         let offset = 3
                         let bytes = [UInt8](repeating: 0xEE, count: offset) + payload + [0xEE]
-                        let m = TestMachine.machine(opcode: .SHA3, gasLimit: 100_000)
-                        expect(m.memory.set(offset: 0, value: bytes, size: bytes.count)).to(beSuccess())
+                        let m = TestMachine.machine(data: bytes, opcodes: [.CALLDATACOPY, .SHA3], gasLimit: 100_000)
+                        m.stackPush(value: U256(from: UInt64(bytes.count)))
+                        m.stackPush(value: .ZERO)
+                        m.stackPush(value: .ZERO)
+                        m.step()
+
+                        let memoryWords = UInt64((bytes.count + 31) / 32)
+                        let memoryCost = 3 * memoryWords + memoryWords * memoryWords / 512
+                        let copyCost = 3 + 3 * memoryWords + memoryCost
+                        expect(m.gas.remaining).to(equal(100_000 - copyCost))
+
                         m.stackPush(value: U256(from: UInt64(vector.length)))
                         m.stackPush(value: U256(from: UInt64(offset)))
                         m.evalLoop()
                         let expected = try! U256.fromString(hex: vector.digest).get()
                         let words = UInt64((vector.length + 31) / 32)
-                        let memoryWords = vector.length == 0 ? 0 : UInt64((offset + vector.length + 31) / 32)
-                        let cost = 30 + 6 * words + 3 * memoryWords + memoryWords * memoryWords / 512
+                        let hashCost = 30 + 6 * words
                         expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
                         expect(m.stack.data).to(equal([expected]), description: "length=\(vector.length)")
-                        expect(m.gas.remaining).to(equal(100_000 - cost))
+                        expect(m.gas.remaining).to(equal(100_000 - copyCost - hashCost), description: "length=\(vector.length)")
+                        expect(m.gas.memoryGas.gasCost).to(equal(memoryCost))
                         expect(m.memory.get(offset: 0, size: bytes.count)).to(equal(bytes))
                     }
                 }
@@ -164,20 +173,19 @@ final class InstructionKeccakSpec: QuickSpec {
                 expect(m.gas.memoryGas.gasCost).to(equal(3))
             }
 
-            it("fails with OutOfGas for arithmetic overflow in cost calculation") {
-                // Extremely large size that causes overflow in `keccak256Cost` calculation
-                // even if it fits in Int64.
-                // `costPerWord` calculation: size * multiple.
-                // If we pass a size near Int.max, `costPerWord` will overflow.
-
+            it("rejects an unaffordable input before expanding memory") {
                 let m = TestMachine.machine(data: [], opcode: Opcode.SHA3, gasLimit: 100000)
-                let hugeSize = U256(from: UInt64.max / 2) // Valid for stack pop, but causes calc issues
+                let hugeSize = U256(from: UInt64(Int.max))
 
                 _ = m.stack.push(value: hugeSize)
                 _ = m.stack.push(value: U256(from: 0))
                 m.evalLoop()
 
                 expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
+                expect(m.stack.data).to(equal([hugeSize, .ZERO]))
+                expect(m.gas.remaining).to(equal(100000))
+                expect(m.gas.memoryGas).to(equal(MemoryGas()))
+                expect(m.memory.effectiveLength).to(equal(0))
             }
 
             it("successfully computes empty hash (size 0)") {

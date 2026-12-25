@@ -13,8 +13,11 @@ final class MStore8Spec: QuickSpec {
                     (U256(from: [0xAB, .max, .max, .max]), 0xAB),
                 ]
                 for testCase in cases {
-                    let m = TestMachine.machine(opcodes: [.MSTORE8], gasLimit: 6, memoryLimit: 32)
-                    expect(m.memory.set(offset: 0, value: [UInt8](repeating: 0xEE, count: 32), size: 32)).to(beSuccess())
+                    let m = TestMachine.machine(opcodes: [.MSTORE, .MSTORE8], gasLimit: 9, memoryLimit: 32)
+                    m.stackPush(value: U256.fromBigEndian(from: [UInt8](repeating: 0xEE, count: 32)))
+                    m.stackPush(value: .ZERO)
+                    m.step()
+                    expect(m.gas.remaining).to(equal(3))
                     m.stackPush(value: testCase.value)
                     m.stackPush(value: U256(from: 31))
                     m.evalLoop()

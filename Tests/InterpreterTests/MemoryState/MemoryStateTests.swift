@@ -585,20 +585,18 @@ final class MemoryStateSpec: QuickSpec {
             context("Account lookups and Caching") {
                 it("should fetch account from backend and cache it locally for balance and nonce") {
                     let backend = MockBackend()
-                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
-                    // First call - triggers getAccountAndTouch
                     let acc = state.getAccountAndTouch(backend.address1)
                     expect(acc.basic.balance).to(equal(U256.ZERO))
+                    expect(backend.basicRequests).to(equal([backend.address1]))
 
-                    // Modify locally. It's only for testing that local state is separate from backend.
                     state.accounts[backend.address1]?.basic = BasicAccount(balance: U256(from: 2000), nonce: 5)
 
-                    // Verify local state changed but backend remains same
                     expect(state.basic(address: backend.address1).balance).to(equal(U256(from: 2000)))
-                    expect(backend.basic(address: backend.address1).balance).to(equal(U256.ZERO))
                     expect(state.basic(address: backend.address1).nonce).to(equal(UInt64(5)))
-                    expect(backend.basic(address: backend.address1).nonce).to(equal(UInt64(0)))
+                    expect(backend.basicRequests).to(equal([backend.address1]))
+                    expect(backend.accounts[backend.address1]).to(beNil())
                 }
 
                 it("should lookup account recursively in parent states") {
@@ -624,7 +622,7 @@ final class MemoryStateSpec: QuickSpec {
             context("Account state Balance and Nonce Mutations") {
                 it("Deposit and withdraw for current state") {
                     let backend = MockBackend()
-                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     let acc = state.getAccountAndTouch(backend.sender)
                     expect(acc.basic.balance).to(equal(U256(from: 3003)))
@@ -683,7 +681,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Deposit and Reset balance for current state") {
                     let backend = MockBackend()
-                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     let acc = state.getAccountAndTouch(backend.sender)
                     expect(acc.basic.balance).to(equal(U256(from: 3003)))
@@ -737,7 +735,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("withdraw with OutOfFunds") {
                     let backend = MockBackend()
-                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     let acc = state.getAccountAndTouch(backend.sender)
                     expect(acc.basic.balance).to(equal(U256(from: 3003)))
@@ -753,7 +751,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Increment nonce for current state") {
                     let backend = MockBackend()
-                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     let acc = state.getAccountAndTouch(backend.sender)
                     expect(acc.basic.nonce).to(equal(UInt64(10)))
@@ -807,7 +805,7 @@ final class MemoryStateSpec: QuickSpec {
 
                 it("Account code for current state") {
                     let backend = MockBackend()
-                    let state = MemoryState(backend: MockBackend(), hardFork: .Berlin)
+                    let state = MemoryState(backend: backend, hardFork: .Berlin)
 
                     expect(state.code(address: backend.sender)).to(equal([10, 20, 30]))
                     expect(backend.code(address: backend.sender)).to(equal([10, 20, 30]))
@@ -827,8 +825,8 @@ final class MemoryStateSpec: QuickSpec {
                 }
             }
 
-            context("Account state gat basic and touch") {
-                it("Get basic for substate") {
+            context("Account reads and touches") {
+                it("reads account data without touching the parent or child") {
                     let backend = MockBackend()
                     let parentState = MemoryState(backend: backend, hardFork: .Berlin)
                     let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
@@ -850,7 +848,7 @@ final class MemoryStateSpec: QuickSpec {
                     expect(childState.knownAccount(backend.address1)).to(beNil())
                 }
 
-                it("Get basic for substate") {
+                it("inherits parent touches and keeps child touches local") {
                     let backend = MockBackend()
                     let parentState = MemoryState(backend: backend, hardFork: .Berlin)
                     let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
@@ -1614,7 +1612,7 @@ final class MemoryStateSpec: QuickSpec {
                     expect(childState.getAuthorityTarget(authority: addr2)).to(equal(addr1))
                 }
 
-                it("getAuthorityTarget with substate") {
+                it("inherits parent delegations and keeps child delegations local") {
                     let backend = MockBackend()
                     let parentState = MemoryState(backend: backend, hardFork: .Berlin)
                     let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
@@ -1639,7 +1637,7 @@ final class MemoryStateSpec: QuickSpec {
                     expect(childState.getAuthorityTarget(authority: addr2)).to(equal(addr1))
                 }
 
-                it("getAuthorityTarget with substate") {
+                it("checks whether the delegated target is cold in the child") {
                     let backend = MockBackend()
                     let parentState = MemoryState(backend: backend, hardFork: .Berlin)
                     let childState = MemoryState(metadata: parentState.metadata.spitChild(isStatic: false), backend: backend)
@@ -1662,7 +1660,7 @@ final class MemoryStateSpec: QuickSpec {
                     expect(childState.isAuthorityCold(address: addr2)).to(beTrue())
 
                     childState.metadata.accessAddress(addr1)
-                    expect(childState.isAuthorityCold(address: addr1)).to(beFalse())
+                    expect(childState.isAuthorityCold(address: addr2)).to(beFalse())
                 }
             }
 

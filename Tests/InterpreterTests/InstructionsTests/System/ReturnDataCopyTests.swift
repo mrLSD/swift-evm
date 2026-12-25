@@ -269,14 +269,23 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                 }
             }
 
-            it("rejects unrepresentable memory gas without allocating") {
+            it("rejects Int.max bytes before allocation even with the maximum gas budget") {
                 let m = TestMachine.machine(opcode: .RETURNDATACOPY, gasLimit: UInt64.max)
                 Self.pushArguments(m, size: U256(from: UInt64(Int.max)))
 
                 m.evalLoop()
 
                 expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
-                expect(m.gas.remaining).to(equal(UInt64.max - 3 - 3 * (UInt64(Int.max) / 32 + 1)))
+                // On 32-bit hosts expansion is payable, but rounding up exceeds the memory limit.
+                // On 64-bit hosts the expansion cost itself overflows.
+                #if _pointerBitWidth(_32)
+                let expansion = MemoryGas(numWords: 67_108_864, gasCost: 8_796_294_348_800)
+                #else
+                let expansion = MemoryGas()
+                #endif
+                let copyCost: UInt64 = 3 + 3 * (UInt64(Int.max) / 32 + 1)
+                expect(m.gas.remaining).to(equal(UInt64.max - copyCost - expansion.gasCost))
+                expect(m.gas.memoryGas).to(equal(expansion))
                 expect(m.stack.length).to(equal(3))
                 expect(m.memory.effectiveLength).to(equal(0))
             }

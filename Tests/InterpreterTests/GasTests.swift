@@ -773,15 +773,25 @@ final class InterpreterGasSpec: QuickSpec {
                     m.evalLoop()
                     expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
                     expect(m.memory.effectiveLength).to(equal(0))
-                    expect(m.gas.remaining).to(equal((UInt64(1) << 24) - GasConstant.VERYLOW))
+                    // On 32-bit hosts the offset fails conversion before the base charge.
+                    #if _pointerBitWidth(_32)
+                    let charged: UInt64 = 0
+                    #else
+                    let charged: UInt64 = 3
+                    #endif
+                    expect(m.gas.remaining).to(equal((UInt64(1) << 24) - charged))
                 }
 
-                it("overflows for Int.max") {
-                    let numWords: Int = Memory.numWords(Int.max)
-
-                    let (res, overflow) = GasCost.memoryGas(numWords: numWords)
+                it("prices Int.max bytes on 32-bit hosts and reports overflow on 64-bit hosts") {
+                    let (cost, overflow) = GasCost.memoryGas(numWords: Memory.numWords(Int.max))
+                    #if _pointerBitWidth(_32)
+                    // Int32.max bytes round up to 2^26 words.
+                    expect(overflow).to(beFalse())
+                    expect(cost).to(equal(8_796_294_348_800))
+                    #else
                     expect(overflow).to(beTrue())
-                    expect(res).to(equal(UInt64(0)))
+                    expect(cost).to(equal(0))
+                    #endif
                 }
             }
 
@@ -802,12 +812,16 @@ final class InterpreterGasSpec: QuickSpec {
                     })
                 }
 
-                it("overflow for numWords") {
+                it("checks the cost of a range ending just below Int.max") {
                     var gas = Gas(limit: 1024)
                     let res = gas.memoryGas.resize(end: Int.max / 2 - 1, length: Int.max / 2 - 1)
-                    expect(res).to(beFailure { error in
-                        expect(error).to(matchError(Machine.ExitError.OutOfGas))
-                    })
+                    #if _pointerBitWidth(_32)
+                    expect(res).to(beSuccess(.Resized(8_796_294_348_800)))
+                    expect(gas.memoryGas).to(equal(MemoryGas(numWords: 67_108_864, gasCost: 8_796_294_348_800)))
+                    #else
+                    expect(res).to(beFailure(equal(.OutOfGas)))
+                    expect(gas.memoryGas).to(equal(MemoryGas()))
+                    #endif
                 }
 
                 it("success") {
