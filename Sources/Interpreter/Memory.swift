@@ -65,16 +65,17 @@ public class Memory {
         }
     }
 
-    /// Expands a nonempty range to a whole-word capacity within the memory limit.
+    /// Expands a range to a whole-word capacity within the memory limit.
+    /// An empty range needs no memory, whatever its offset.
     ///
     /// - Parameters:
     ///   - offset: Nonnegative starting byte offset.
     ///   - size: Nonnegative number of bytes in the range.
-    /// - Returns: `false` for an empty range, overflow, a limit violation, or allocation failure.
+    /// - Returns: `false` on overflow, a limit violation, or allocation failure; otherwise `true`.
     @inline(__always)
     final func resize(offset: Int, size: Int) -> Bool {
         if size == 0 {
-            return false
+            return true
         }
 
         let (end, overflow) = offset.addingReportingOverflow(size)

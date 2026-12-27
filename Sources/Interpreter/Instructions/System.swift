@@ -366,6 +366,20 @@ enum SystemInstructions {
         m.memory.writeData(offset: memoryOffset, size: size, from: m.data, dataOffset: dataOffset)
     }
 
+    /// Returns the offset of `size` source bytes within `available` bytes of return data, or `nil` when the
+    /// range is out of bounds. An offset beyond `Int` is out of bounds whatever the buffer length.
+    static func returnDataOffset(_ rawOffset: U256, size: Int, available: Int) -> Int? {
+        guard let offset = rawOffset.getInt else {
+            return nil
+        }
+        // Subtract only after bounding the offset, avoiding overflow in offset + size.
+        guard offset <= available && size <= available - offset else {
+            return nil
+        }
+
+        return offset
+    }
+
     /// EIP-211: copies return data without zero-padding; even an empty source range must be in bounds.
     static func returnDataCopy(machine m: Machine) {
         // Check hardfork
@@ -399,16 +413,13 @@ enum SystemInstructions {
             return
         }
 
-        guard m.resizeMemoryAndRecordGas(offset: memoryOffset, size: size) else {
+        let sourceOffset = returnDataOffset(rawDataOffset, size: size, available: m.returnData.buffer.count)
+        // Gas errors come first. An invalid source is charged but must not trigger a host allocation.
+        guard m.resizeMemoryAndRecordGas(offset: memoryOffset, size: size, isAllocationAllowed: sourceOffset != nil) else {
             return
         }
 
-        guard let dataOffset = rawDataOffset.getInt else {
-            m.machineStatus = .Exit(.Error(.OutOfOffset))
-            return
-        }
-        // Subtract only after bounding the offset, avoiding overflow in offset + size.
-        guard dataOffset <= m.returnData.buffer.count && size <= m.returnData.buffer.count - dataOffset else {
+        guard let dataOffset = sourceOffset else {
             m.machineStatus = .Exit(.Error(.OutOfOffset))
             return
         }

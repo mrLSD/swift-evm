@@ -273,11 +273,20 @@ final class InterpreterMemorySpec: QuickSpec {
             }
 
             context("resize offset") {
-                it("zero size") {
-                    let memory = Memory(limit: 100)
-                    let res1 = memory.resize(offset: 1000, size: 0)
-                    expect(res1).to(beFalse())
-                    expect(memory.effectiveLength).to(equal(0))
+                it("accepts an empty range at any offset without allocating") {
+                    for initialized in [false, true] {
+                        let memory = FailingAllocationMemory(limit: 32)
+                        if initialized { expect(memory.resize(end: 32)).to(beTrue()) }
+                        memory.failAllocations = true
+
+                        for offset in [0, 32, 1000, Int.max] {
+                            let resized = memory.resize(offset: offset, size: 0)
+                            expect(resized).to(beTrue(), description: "initialized=\(initialized), offset=\(offset)")
+                        }
+
+                        expect(memory.effectiveLength).to(equal(initialized ? 32 : 0))
+                        expect(memory.allocationSizes).to(equal(initialized ? [32] : []))
+                    }
                 }
 
                 it("should increase the size and fill new bytes with zeros") {

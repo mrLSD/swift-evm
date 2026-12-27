@@ -608,13 +608,9 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                 expect(m.stack.length).to(equal(1024))
             }
 
-            it("resizeMemoryAndRecordGas early-returns true for size == 0") {
-                // Per Yellow Paper §H.1: when length == 0, no memory access occurs and no
-                // expansion is required, regardless of the offset. The early return prevents
-                // spurious gas charges and avoids reaching `Memory.resize(_, 0)` which would
-                // otherwise short-circuit and incorrectly trigger an OutOfGas exit.
-                // Offset = 1024 would expand memory to 32 words and charge gas;
-                // with size = 0 it must remain a no-op.
+            it("resizeMemoryAndRecordGas ignores the destination for an empty range") {
+                // Yellow Paper §H.1: zero length requires no expansion. Passing the offset to
+                // MemoryGas.resize would charge for 32 words even though no bytes are accessed.
                 let m = TestMachine.machine(opcodes: [], gasLimit: 100)
                 let res = m.resizeMemoryAndRecordGas(offset: 1024, size: 0)
 
