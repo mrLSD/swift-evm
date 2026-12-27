@@ -233,7 +233,6 @@ final class MCopySpec: QuickSpec {
                 expect(m.gas.remaining).to(equal(0))
             }
 
-            #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("reports allocation failure before consuming operands or copying bytes") {
                 for initialized in [false, true] {
                     let memory = FailingAllocationMemory(limit: .max)
@@ -257,7 +256,6 @@ final class MCopySpec: QuickSpec {
                     expect(memory.get(offset: 0, size: memory.effectiveLength)).to(equal(originalMemory))
                 }
             }
-            #endif
 
             #if TRACING
             it("traces destination, source, length and both gas charges") {

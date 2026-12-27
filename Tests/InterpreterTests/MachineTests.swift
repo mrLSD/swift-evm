@@ -470,7 +470,6 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                 }
             }
 
-            #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("stops memory reads and writes with a fatal error on allocation failure") {
                 for opcode in [Opcode.MLOAD, .MSTORE] {
                     for initialized in [false, true] {
@@ -550,7 +549,6 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                 expect(memory.effectiveLength).to(equal(32))
                 expect(memory.allocationSizes).to(equal([32]))
             }
-            #endif
 
             it("memory integer conversion reports OutOfGas") {
                 for value in [0, 1, Int.max] {

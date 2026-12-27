@@ -33,7 +33,7 @@ and generated documentation here:
 
 *   **Fork-aware execution:** The interpreter applies the selected fork's opcode and gas rules. Implemented instructions are checked against [EELS][eels].
 *   **Zero-Copy Architecture:** Optimized memory handling to minimize ARC overhead in hot execution paths.
-*   **Platform Agnostic:** Runs natively on **macOS**, **iOS**, **Linux**, and **WebAssembly (wasm32)** and many others.
+*   **Platform support:** CI checks macOS and Linux (Glibc). Interpreter memory uses the C runtime supplied by Darwin, Glibc, Musl, Android, Windows or WASI.
 *   **Test coverage:** The project requires **100% test coverage** of implemented functionality. Opcode tests check results, gas costs, and failure conditions across fork boundaries.
 *   **Deterministic Execution:** 100% reproducible state transitions.
 *   **Modular Design:** Decoupled components (Gasometer, Stack, Memory, Interpreter) allowing for custom extensions and instrumentation.
@@ -108,7 +108,7 @@ The project targets the Ethereum specification upgrades listed below.
 
 ### Requirements
 *   **Swift 6.1+** (Required for package traits).
-*   **OS:** macOS 14+, iOS 17+, Ubuntu 22.04+, or any environment supporting Swift 6.
+*   **OS:** macOS 14+, iOS 17+, Ubuntu 22.04+, or a Swift 6 environment with a supported C runtime.
 
 ### Swift Package Manager
 Add SwiftEVM to your `Package.swift` dependencies:

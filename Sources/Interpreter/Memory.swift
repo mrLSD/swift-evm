@@ -1,9 +1,21 @@
 import PrimitiveTypes
 
-#if os(macOS) || os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
+#if canImport(Darwin)
 import Darwin
-#elseif os(Linux)
+#elseif canImport(Android)
+import Android
+#elseif canImport(Glibc)
 import Glibc
+#elseif canImport(Musl)
+import Musl
+#elseif canImport(CRT)
+import CRT
+#elseif canImport(ucrt)
+import ucrt
+#elseif canImport(WASILibc)
+import WASILibc
+#else
+#error("Interpreter memory requires a C runtime with malloc, realloc, free and memmove.")
 #endif
 
 /// Machine memory bounded by `limit`: growth beyond it fails before any allocation.
@@ -33,7 +45,6 @@ public class Memory {
         self.limit = limit
     }
 
-    #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
     /// Allocation boundary; overrides must return malloc-compatible storage or nil.
     func allocateBuffer(byteCount: Int) -> UnsafeMutableRawPointer? {
         malloc(byteCount)
@@ -43,20 +54,15 @@ public class Memory {
     func reallocateBuffer(_ buffer: UnsafeMutableRawPointer, byteCount: Int) -> UnsafeMutableRawPointer? {
         realloc(buffer, byteCount)
     }
-    #endif
 
     /// Deinitializes the instance by freeing any allocated buffer memory.
     ///
     /// This deinitializer is automatically called when the instance is about to be deallocated.
     /// If a memory buffer has been allocated, its memory is released using `free(_:)` to prevent memory leaks.
     deinit {
-        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
         if let buf = buffer {
             free(buf)
         }
-        #else
-        buffer?.deallocate()
-        #endif
     }
 
     /// Expands a nonempty range to a whole-word capacity within the memory limit.
@@ -103,11 +109,10 @@ public class Memory {
             return false
         }
 
-        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
         if let oldBuffer = self.buffer {
             guard let newBuffer = reallocateBuffer(oldBuffer, byteCount: newSize) else { return false }
             let offset = self.effectiveLength
-            // Set resized `newSize` with zero
+            // realloc preserves the prefix but leaves the new region uninitialized.
             Self.memSet(dstPtr: newBuffer.advanced(by: offset), value: 0, count: newSize - offset)
             self.buffer = newBuffer
         } else {
@@ -115,25 +120,6 @@ public class Memory {
             Self.memSet(dstPtr: newBuffer, value: 0, count: newSize)
             self.buffer = newBuffer
         }
-        #else
-        let newBuffer: UnsafeMutableRawPointer
-        let alignment = MemoryLayout<UInt8>.alignment
-
-        if let oldBuffer = self.buffer {
-            newBuffer = UnsafeMutableRawPointer.allocate(byteCount: newSize, alignment: alignment)
-            let offset = self.effectiveLength
-            // Copy all memory from old to new buffer
-            newBuffer.copyMemory(from: oldBuffer, byteCount: offset)
-            // Fill newBuffer data with Zero after offset
-            Self.memSet(dstPtr: newBuffer.advanced(by: offset), value: 0, count: newSize - offset)
-            // We must deallocate old buffer to avoid memory leaks
-            oldBuffer.deallocate()
-        } else {
-            newBuffer = UnsafeMutableRawPointer.allocate(byteCount: newSize, alignment: alignment)
-            Self.memSet(dstPtr: newBuffer, value: 0, count: newSize)
-        }
-        self.buffer = newBuffer
-        #endif
 
         self.effectiveLength = newSize
 
@@ -292,15 +278,8 @@ public class Memory {
         let srcPtr = buf.advanced(by: srcOffset)
         let dstPtr = buf.advanced(by: dstOffset)
 
-        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
-        // Correct copy for cross ranges with `memmove`
+        // MCOPY permits overlapping ranges.
         memmove(dstPtr, srcPtr, size)
-        #else
-        let tempBuffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<UInt8>.alignment)
-        tempBuffer.copyMemory(from: srcPtr, byteCount: size)
-        dstPtr.copyMemory(from: tempBuffer, byteCount: size)
-        tempBuffer.deallocate()
-        #endif
 
         return .success(())
     }
@@ -359,18 +338,13 @@ public class Memory {
     ///   - dstPtr: Destination memory address.
     ///   - srcPtr: Source memory address.
     ///   - count: Number of bytes to copy.
-    /// - Note: Uses platform `memcpy` on Darwin/Glibc, otherwise falls back to `copyMemory(from:byteCount:)`.
     @inline(__always)
     private static func memCpy(
         dstPtr: UnsafeMutableRawPointer,
         srcPtr: UnsafeRawPointer,
         count: Int
     ) {
-        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
         memcpy(dstPtr, srcPtr, count)
-        #else
-        dstPtr.copyMemory(from: srcPtr, byteCount: count)
-        #endif
     }
 
     /// Sets `count` bytes at `dstPtr` to `value`.
@@ -379,13 +353,8 @@ public class Memory {
     ///   - dstPtr: Destination memory address.
     ///   - value: Byte value to write.
     ///   - count: Number of bytes to set.
-    /// - Note: Uses platform `memset` on Darwin/Glibc, otherwise falls back to `initializeMemory(as:repeating:count:)`.
     @inline(__always)
     private static func memSet(dstPtr: UnsafeMutableRawPointer, value: UInt8, count: Int) {
-        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
         memset(dstPtr, Int32(value), count)
-        #else
-        dstPtr.initializeMemory(as: UInt8.self, repeating: value, count: count)
-        #endif
     }
 }
