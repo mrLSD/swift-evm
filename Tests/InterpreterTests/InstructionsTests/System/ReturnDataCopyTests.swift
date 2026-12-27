@@ -10,6 +10,14 @@ final class InstructionReturnDataCopySpec: QuickSpec {
         expect(m.stack.push(value: memoryOffset)).to(beSuccess())
     }
 
+    #if TRACING
+        private static func makeTrace() -> Trace {
+            let config = Trace.Config(callTrace: false, gasCalculation: true, stackInOut: true, hideUnchanged: false,
+                                      hideMemory: false, hideStack: false, hideStorage: false, storageValueAsHex: false, opcodeAsHex: false)
+            return Trace(config: config, context: Trace.Context(address: H160.ZERO))
+        }
+    #endif
+
     override class func spec() {
         describe("Instruction RETURNDATACOPY") {
             it("copies exact bytes and charges copy and memory gas from Byzantium onward") {
@@ -84,23 +92,34 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                 }
             }
 
-            it("allows empty copies through the end of the buffer and ignores the destination") {
-                for count in [0, 3] {
-                    for source in 0 ... count {
-                        for destination in [U256.ZERO, U256(from: UInt64(Int.max)), U256.MAX] {
-                            let m = TestMachine.machine(opcodes: [.RETURNDATACOPY], gasLimit: 3, memoryLimit: 0)
-                            let buffer = [UInt8](repeating: 0xab, count: count)
-                            m.returnData = Machine.ReturnData(buffer: buffer, length: 1, offset: 7)
-                            Self.pushArguments(m, size: .ZERO, dataOffset: U256(from: UInt64(source)), memoryOffset: destination)
+            it("allows empty copies up to the exact end of the buffer and ignores the destination") {
+                let forks = HardFork.allCases.drop(while: { $0 != .Byzantium })
+                expect(forks.first).to(equal(.Byzantium))
+                for fork in forks {
+                    for count in [0, 3] {
+                        let buffer = [UInt8](repeating: 0xAB, count: count)
+                        for source in 0 ... (count + 1) {
+                            for destination in [U256.ZERO, U256(from: UInt64(Int.max)), U256.MAX] {
+                                let m = TestMachine.machine(opcodes: [.RETURNDATACOPY], gasLimit: 3, memoryLimit: 0, hardFork: fork)
+                                m.returnData = Machine.ReturnData(buffer: buffer, length: 1, offset: 7)
+                                Self.pushArguments(m, size: .ZERO, dataOffset: U256(from: UInt64(source)), memoryOffset: destination)
+                                let original = m.stack.data
+                                let detail = "fork \(fork), count \(count), source \(source), destination \(destination)"
 
-                            m.evalLoop()
+                                m.evalLoop()
 
-                            expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-                            expect(m.stack.data).to(beEmpty())
-                            expect(m.gas.remaining).to(equal(0))
-                            expect(m.gas.memoryGas.numWords).to(equal(0))
-                            expect(m.memory.effectiveLength).to(equal(0))
-                            expect(m.returnData.buffer).to(equal(buffer))
+                                if source <= count {
+                                    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                                    expect(m.stack.data).to(beEmpty(), description: detail)
+                                } else {
+                                    expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfOffset))), description: detail)
+                                    expect(m.stack.data).to(equal(original), description: detail)
+                                }
+                                expect(m.gas.remaining).to(equal(0), description: detail)
+                                expect(m.gas.memoryGas.numWords).to(equal(0), description: detail)
+                                expect(m.memory.effectiveLength).to(equal(0), description: detail)
+                                expect(m.returnData.buffer).to(equal(buffer), description: detail)
+                            }
                         }
                     }
                 }
@@ -136,7 +155,37 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                 }
             }
 
-            it("rejects a nonempty read from a fresh buffer after charging and expanding memory") {
+            it("rejects a source offset beyond Int for every buffer length instead of clamping it") {
+                // No real buffer holds Int.max bytes, so only the range check itself can tell
+                // a rejected offset from one clamped to Int.max.
+                let beyond = [U256(from: UInt64(Int.max) + 1), U256(from: [0, 1, 0, 0]), U256(from: [0, 0, 0, 1]), .MAX]
+                for available in [0, 5, Int.max] {
+                    for raw in beyond {
+                        for size in [0, 1] {
+                            let offset = SystemInstructions.returnDataOffset(raw, size: size, available: available)
+                            expect(offset).to(beNil(), description: "offset \(raw), size \(size), available \(available)")
+                        }
+                    }
+                }
+
+                // The largest offset that fits in Int is still accepted at the exact end.
+                let bounds: [(offset: Int, size: Int, available: Int, expected: Int?)] = [
+                    (Int.max, 0, Int.max, Int.max), (Int.max, 1, Int.max, nil), (Int.max - 1, 1, Int.max, Int.max - 1),
+                    (0, Int.max, Int.max, 0), (1, Int.max, Int.max, nil), (Int.max, 0, Int.max - 1, nil),
+                    (5, 0, 5, 5), (6, 0, 5, nil), (2, 3, 5, 2), (2, 4, 5, nil), (0, 0, 0, 0), (0, 1, 0, nil),
+                ]
+                for (offset, size, available, expected) in bounds {
+                    let result = SystemInstructions.returnDataOffset(U256(from: UInt64(offset)), size: size, available: available)
+                    let detail = "offset \(offset), size \(size), available \(available)"
+                    if let expected {
+                        expect(result).to(equal(expected), description: detail)
+                    } else {
+                        expect(result).to(beNil(), description: detail)
+                    }
+                }
+            }
+
+            it("charges expansion without allocating for a nonempty read from an empty buffer") {
                 let m = TestMachine.machine(opcode: .RETURNDATACOPY, gasLimit: 9)
                 Self.pushArguments(m, size: U256(from: 1))
                 let original = m.stack.data
@@ -146,7 +195,8 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                 expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfOffset))))
                 expect(m.stack.data).to(equal(original))
                 expect(m.gas.remaining).to(equal(0))
-                expect(m.memory.effectiveLength).to(equal(32))
+                expect(m.gas.memoryGas).to(equal(MemoryGas(numWords: 1, gasCost: 3)))
+                expect(m.memory.effectiveLength).to(equal(0))
                 expect(m.memory.get(offset: 0, size: 32)).to(equal([UInt8](repeating: 0, count: 32)))
                 expect(m.returnData.buffer).to(beEmpty())
             }
@@ -218,17 +268,34 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                 }
             }
 
-            it("reports unpaid memory before an invalid source range") {
-                let m = TestMachine.machine(opcode: .RETURNDATACOPY, gasLimit: 8)
-                Self.pushArguments(m, size: U256(from: 1), dataOffset: .MAX)
-                let original = m.stack.data
+            it("checks copy gas, expansion gas and the memory limit before an invalid source range") {
+                let forks = HardFork.allCases.drop(while: { $0 != .Byzantium })
+                expect(forks.first).to(equal(.Byzantium))
+                // Both nonempty copies cost 6 for the copy and 3 for the first word.
+                // At source zero only the second byte is out of bounds.
+                let cases: [(source: U256, size: UInt64, budget: UInt64, limit: Int, remaining: UInt64)] = [
+                    (.MAX, 0, 2, 0, 2), (.MAX, 1, 5, 32, 5), (.MAX, 1, 8, 32, 2), (.MAX, 1, 12, 31, 3),
+                    (.ZERO, 2, 5, 32, 5), (.ZERO, 2, 8, 32, 2), (.ZERO, 2, 12, 31, 3),
+                ]
+                for fork in forks {
+                    for (source, size, budget, limit, remaining) in cases {
+                        let m = TestMachine.machine(opcodes: [.RETURNDATACOPY], gasLimit: budget, memoryLimit: limit, hardFork: fork)
+                        if source == .ZERO {
+                            m.returnData = Machine.ReturnData(buffer: [0xAB], length: 0, offset: 0)
+                        }
+                        Self.pushArguments(m, size: U256(from: size), dataOffset: source)
+                        let original = m.stack.data
+                        let detail = "fork \(fork), source \(source), size \(size), budget \(budget), limit \(limit)"
 
-                m.evalLoop()
+                        m.evalLoop()
 
-                expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
-                expect(m.gas.remaining).to(equal(2))
-                expect(m.stack.data).to(equal(original))
-                expect(m.memory.effectiveLength).to(equal(0))
+                        expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))), description: detail)
+                        expect(m.gas.remaining).to(equal(remaining), description: detail)
+                        expect(m.stack.data).to(equal(original), description: detail)
+                        expect(m.memory.effectiveLength).to(equal(0), description: detail)
+                        expect(m.pc).to(equal(0), description: detail)
+                    }
+                }
             }
 
             it("consumes only its three operands on a full stack") {
@@ -321,51 +388,112 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                 expect(handler.logs).to(beEmpty())
             }
 
-            it("reports allocation failure without consuming operands or changing return data") {
-                for initialized in [false, true] {
-                    let memory = FailingAllocationMemory(limit: .max)
-                    let m = Machine(data: [], code: [Opcode.RETURNDATACOPY.rawValue], gasLimit: 12, memory: memory,
-                                    context: TestMachine.defaultContext(), handler: TestHandler(), hardFork: .Prague)
-                    if initialized { expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue()) }
-                    memory.failAllocations = true
-                    m.returnData = Machine.ReturnData(buffer: [0xab], length: 0, offset: 0)
-                    Self.pushArguments(m, size: U256(from: 1), memoryOffset: U256(from: 32))
-                    let original = m.stack.data
+            it("reaches the failing allocator only for an in-bounds source and preserves operands and return data") {
+                let forks = HardFork.allCases.drop(while: { $0 != .Byzantium })
+                expect(forks.first).to(equal(.Byzantium))
+                // Every copy ends at byte 32 (inclusive). The 12 gas cover the copy and both words,
+                // including any prior expansion. Neither failure may overwrite byte 31 of the first word.
+                let cases: [(buffer: [UInt8], source: U256, size: UInt64, inBounds: Bool)] = [
+                    ([0xAB], .ZERO, 1, true),
+                    ([0xAB], .ZERO, 2, false),
+                    ([0xAB], U256(from: 1), 1, false),
+                    ([0xAB], .MAX, 1, false),
+                    ([0xAB, 0xCD], .ZERO, 2, true),
+                    ([0xAB, 0xCD], U256(from: 1), 1, true),
+                    ([0xAB, 0xCD], U256(from: 1), 2, false),
+                ]
+                for fork in forks {
+                    for initialized in [false, true] {
+                        for (buffer, source, size, inBounds) in cases {
+                            let memory = FailingAllocationMemory(limit: 64)
+                            let m = Machine(data: [], code: [Opcode.RETURNDATACOPY.rawValue], gasLimit: 12, memory: memory,
+                                            context: TestMachine.defaultContext(), handler: TestHandler(), hardFork: fork)
+                            if initialized {
+                                let expanded = m.resizeMemoryAndRecordGas(offset: 0, size: 32)
+                                expect(expanded).to(beTrue())
+                                memory.writeByte(offset: 0, 0xEE)
+                                memory.writeByte(offset: 31, 0xFF)
+                            }
+                            let before = memory.get(offset: 0, size: 32)
+                            memory.failAllocations = true
+                            m.returnData = Machine.ReturnData(buffer: buffer, length: 0, offset: 0)
+                            Self.pushArguments(m, size: U256(from: size), dataOffset: source, memoryOffset: U256(from: 33 - size))
+                            let original = m.stack.data
+                            let detail = "fork \(fork), initialized \(initialized), available \(buffer.count), source \(source), size \(size)"
+                            let prior = initialized ? [32] : []
 
-                    m.evalLoop()
+                            m.evalLoop()
 
-                    expect(m.machineStatus).to(equal(.Exit(.Fatal(.ReadMemory))))
-                    expect(m.gas.remaining).to(equal(0))
-                    expect(m.stack.data).to(equal(original))
-                    expect(memory.effectiveLength).to(equal(initialized ? 32 : 0))
-                    expect(m.returnData.buffer).to(equal([0xab]))
+                            if inBounds {
+                                expect(m.machineStatus).to(equal(.Exit(.Fatal(.ReadMemory))), description: detail)
+                                expect(memory.allocationSizes).to(equal(prior + [64]), description: detail)
+                            } else {
+                                expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfOffset))), description: detail)
+                                expect(memory.allocationSizes).to(equal(prior), description: detail)
+                            }
+                            expect(m.gas.remaining).to(equal(0), description: detail)
+                            expect(m.gas.memoryGas).to(equal(MemoryGas(numWords: 2, gasCost: 6)), description: detail)
+                            expect(memory.effectiveLength).to(equal(initialized ? 32 : 0), description: detail)
+                            expect(memory.get(offset: 0, size: 32)).to(equal(before), description: detail)
+                            expect(m.returnData.buffer).to(equal(buffer), description: detail)
+                            expect(m.stack.data).to(equal(original), description: detail)
+                            expect(m.pc).to(equal(0), description: detail)
+                        }
+                    }
                 }
             }
 
             #if TRACING
-            it("traces all three operands, memory and the full gas charge") {
-                let m = TestMachine.machine(opcode: .RETURNDATACOPY, gasLimit: 12)
-                m.returnData = Machine.ReturnData(buffer: [0xab, 0xcd, 0xef], length: 0, offset: 0)
-                m.trace = Trace(config: Trace.Config(callTrace: false, gasCalculation: true, stackInOut: true, hideUnchanged: false, hideMemory: false, hideStack: false, hideStorage: false, storageValueAsHex: false, opcodeAsHex: false), context: Trace.Context(address: H160.ZERO))
-                expect(m.stack.push(value: U256(from: 99))).to(beSuccess())
-                Self.pushArguments(m, size: U256(from: 1), dataOffset: U256(from: 2), memoryOffset: U256(from: 32))
-                let original = m.stack.data
+                it("traces the expansion charge but preserves the memory snapshot on an invalid source") {
+                    let forks = HardFork.allCases.drop(while: { $0 != .Byzantium })
+                    expect(forks.first).to(equal(.Byzantium))
+                    for fork in forks {
+                        let m = TestMachine.machine(opcodes: [.RETURNDATACOPY], gasLimit: 100, memoryLimit: 64, hardFork: fork)
+                        let expanded = m.resizeMemoryAndRecordGas(offset: 0, size: 32)
+                        expect(expanded).to(beTrue())
+                        m.memory.writeByte(offset: 0, 0xEE)
+                        let before = m.memory.get(offset: 0, size: 32)
+                        m.trace = Self.makeTrace()
+                        Self.pushArguments(m, size: U256(from: 1), memoryOffset: U256(from: 32))
+                        let original = m.stack.data
+                        let detail = "fork \(fork)"
 
-                m.evalLoop()
+                        m.evalLoop()
 
-                expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-                expect(m.memory.get(offset: 32, size: 1)).to(equal([0xef]))
-                expect(m.trace.beforeEval?.stack?.data).to(equal(original))
-                expect(m.trace.data.count).to(equal(1))
-                expect(m.trace.data.first?.opcode).to(equal(.RETURNDATACOPY))
-                expect(m.trace.data.first?.stack?.data).to(equal([U256(from: 99)]))
-                expect(m.trace.data.first?.tracedGas?.used).to(equal(12))
-                expect(m.trace.data.first?.tracedGas?.remaining).to(equal(0))
-                #if TRACE_STACK_INOUT
-                expect(m.trace.data.first?.stackOut).to(equal([U256(from: 32), U256(from: 2), U256(from: 1)]))
-                expect(m.trace.data.first?.stackIn).to(beEmpty())
-                #endif
-            }
+                        // The first word cost 3 before this step. Copy and expansion cost 6 + 3.
+                        expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfOffset))), description: detail)
+                        expect(m.trace.data.count).to(equal(1), description: detail)
+                        expect(m.trace.beforeEval?.memory).to(equal(before), description: detail)
+                        expect(m.trace.data.first?.memory).to(equal(before), description: detail)
+                        expect(m.trace.data.first?.stack?.data).to(equal(original), description: detail)
+                        expect(m.trace.data.first?.tracedGas?.used).to(equal(9), description: detail)
+                        expect(m.trace.data.first?.tracedGas?.remaining).to(equal(88), description: detail)
+                    }
+                }
+
+                it("traces all three operands, memory and the full gas charge") {
+                    let m = TestMachine.machine(opcode: .RETURNDATACOPY, gasLimit: 12)
+                    m.returnData = Machine.ReturnData(buffer: [0xAB, 0xCD, 0xEF], length: 0, offset: 0)
+                    m.trace = Self.makeTrace()
+                    expect(m.stack.push(value: U256(from: 99))).to(beSuccess())
+                    Self.pushArguments(m, size: U256(from: 1), dataOffset: U256(from: 2), memoryOffset: U256(from: 32))
+                    let original = m.stack.data
+
+                    m.evalLoop()
+
+                    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                    expect(m.memory.get(offset: 32, size: 1)).to(equal([0xEF]))
+                    expect(m.trace.beforeEval?.stack?.data).to(equal(original))
+                    expect(m.trace.data.count).to(equal(1))
+                    expect(m.trace.data.first?.opcode).to(equal(.RETURNDATACOPY))
+                    expect(m.trace.data.first?.stack?.data).to(equal([U256(from: 99)]))
+                    expect(m.trace.data.first?.tracedGas?.used).to(equal(12))
+                    expect(m.trace.data.first?.tracedGas?.remaining).to(equal(0))
+                    #if TRACE_STACK_INOUT
+                        expect(m.trace.data.first?.stackOut).to(equal([U256(from: 32), U256(from: 2), U256(from: 1)]))
+                        expect(m.trace.data.first?.stackIn).to(beEmpty())
+                    #endif
+                }
             #endif
         }
     }

@@ -636,18 +636,20 @@ public final class Machine {
         return true
     }
 
-    /// Resizes the memory block and records the gas cost for the resizing operation.
+    /// Charges for memory expansion and grows the buffer when allocation is allowed.
     ///
-    /// This function calculates the gas cost associated with resizing the memory using the provided
-    /// offset and size. If the gas cost calculation is successful, it records the cost; otherwise,
-    /// it updates the machine status with the corresponding error and returns false.
-    /// Gas and size limits produce `OutOfGas`; a host allocation failure produces `.Fatal(.ReadMemory)`.
+    /// Gas and memory limits apply even when allocation is disabled. Exceeding either limit
+    /// produces `OutOfGas`. A host allocation failure produces `.Fatal(.ReadMemory)`.
     ///
     /// - Parameters:
-    ///   - offset: The starting offset from which the memory should be resized.
-    ///   - size: The new size to which the memory should be resized.
-    /// - Returns: A Boolean value indicating whether the memory was successfully resized and the gas cost recorded.
-    func resizeMemoryAndRecordGas(offset: Int, size: Int) -> Bool {
+    ///   - offset: Starting byte offset, ignored for an empty range.
+    ///   - size: Number of bytes accessed by the instruction.
+    ///   - isAllocationAllowed: Pass `false` only if the instruction will immediately exit the frame
+    ///     with an error. The gasometer can then count words that the buffer does not contain.
+    ///     A later access to those words would skip expansion because they are already charged.
+    /// - Returns: `true` if the gas and limit checks passed and any requested allocation succeeded.
+    ///   With allocation disabled, `true` does not guarantee that the range is accessible.
+    func resizeMemoryAndRecordGas(offset: Int, size: Int, isAllocationAllowed: Bool = true) -> Bool {
         // Early return if size is zero, as resizing to zero does not incur any gas cost and does not require any memory operation.
         if size == 0 {
             return true
@@ -656,7 +658,7 @@ public final class Machine {
         let resizeMemoryCost = self.gas.memoryGas.resize(end: offset, length: size)
         switch resizeMemoryCost {
         case .success(let resizeMemory):
-            // If memory gas cost changed - record cost and resize memory itself
+            // Charge for growth even when the instruction will exit before accessing the buffer.
             if case .Resized(let resizeMemoryCost) = resizeMemory {
                 guard self.gasRecordCost(cost: resizeMemoryCost) else {
                     return false
@@ -668,7 +670,12 @@ public final class Machine {
                     return false
                 }
 
-                guard self.memory.resize(offset: offset, size: size) else {
+                // RETURNDATACOPY passes isAllocationAllowed = false when the requested source range
+                // exceeds the return data buffer. The destination still incurs the expansion cost,
+                // and OutOfGas must take precedence over OutOfOffset. Once the checks above pass,
+                // skip memory.resize and return true so the opcode can exit with OutOfOffset.
+                // An allocation failure here would otherwise mask that error with Fatal(.ReadMemory).
+                guard !isAllocationAllowed || self.memory.resize(offset: offset, size: size) else {
                     self.machineStatus = .Exit(.Fatal(.ReadMemory))
                     return false
                 }

@@ -28,10 +28,24 @@ Build compatibility across platforms and the generated documentation:
 
 *   **Fork-aware execution:** Opcodes and gas follow the selected hard fork and are checked against [EELS][eels].
 *   **Zero-Copy Architecture:** Optimized memory handling to minimize ARC overhead in hot execution paths.
-*   **Inline 256-bit words:** `U256` is four `UInt64` limbs in a struct, with no heap allocation.
+*   **Purpose-built arithmetic:** Fixed-width `U256`, `U512`, and `I256` made for the EVM and usable on their own.
 *   **Journaled state:** Writes, logs, and warm accesses are tracked per call frame and undone on revert.
 *   **100% test coverage:** Tests check results, exact gas, and failures on both sides of a fork boundary.
 *   **Portable:** Pure Swift. CI checks macOS and Linux with both Glibc and Musl.
+
+---
+
+## Blockchain Arithmetic, Purpose-Built for Swift
+
+General-purpose big-integer libraries size a number at run time and keep its digits on the heap. A blockchain
+knows its sizes in advance: a 256-bit word, a 160-bit address, a 256-bit hash. **`PrimitiveTypes`** is designed
+around that fact. It works without the rest of the EVM, in a wallet, an indexer, or a backend service.
+
+*   **Built for speed:** Each type is a struct of machine words stored inline, with arithmetic written for its exact width.
+*   **Blockchain semantics:** Wrapping and overflow-reporting arithmetic, the full 512-bit product for modular multiplication, and signed `I256`.
+*   **Addresses and hashes:** `H160` and `H256` are types of their own, so an address is never mistaken for a number.
+*   **Easy to extend:** A new integer width or hash size is one small struct. The shared protocols supply hex, byte order, and division.
+*   **Self-contained:** The library imports no other module, not even Foundation.
 
 ---
 
@@ -50,20 +64,6 @@ targets: [
 ]
 ```
 
-### Beyond 256 bits
-
-Squaring 2¹²⁸ gives 2²⁵⁶, one more than a 256-bit word can hold. `MUL` wraps to zero, while `MULMOD` needs
-the full product. `U512` keeps it:
-
-```swift
-import PrimitiveTypes
-
-let x = U256(from: 1) << 128
-let wrapped = x * x                      // 0
-let product = x.fullMul(x)               // 2^256 in a U512
-let remainder = product % U512(from: 3)  // 1
-```
-
 ---
 
 ## Architecture
@@ -71,7 +71,7 @@ let remainder = product % U512(from: 3)  // 1
 SwiftEVM consists of three libraries and optional tracing.
 
 ### 1. `PrimitiveTypes` (Arithmetic Core)
-Fixed-width integers, addresses (`H160`), and hashes (`H256`) with no external dependencies.
+Fixed-width integers, addresses (`H160`), and hashes (`H256`).
 *   **One generic core:** `U128`, `U256`, and `U512` share the [`BigUInt`](Sources/PrimitiveTypes/BigUInt.swift) protocol.
 *   **Signed arithmetic:** [`I256`](Sources/PrimitiveTypes/I256.swift) stores a magnitude and a sign, and converts to and from two's complement for `SDIV`, `SMOD`, and `SAR`.
 
@@ -103,13 +103,21 @@ Records the program counter, opcode, gas, stack, and memory of each instruction.
 
 ### Supported Ethereum hard forks
 
-<table>
-  <tr><td>✅ Frontier</td><td>✅ Homestead</td><td>✅ Tangerine Whistle</td><td>✅ Spurious Dragon</td><td>✅ Byzantium</td></tr>
-  <tr><td>✅ Constantinople</td><td>✅ Istanbul</td><td>✅ Berlin</td><td>✅ London</td><td>✅ Paris (The Merge)</td></tr>
-  <tr><td>✅ Shanghai</td><td>✅ Cancun</td><td>✅ Prague</td><td>✅ Osaka</td><td>🔜 Amsterdam</td></tr>
-</table>
-
-Fork support covers the implemented instructions.
+- [x] Frontier
+- [x] Homestead
+- [x] Tangerine Whistle
+- [x] Spurious Dragon
+- [x] Byzantium
+- [x] Constantinople
+- [x] Istanbul
+- [x] Berlin
+- [x] London
+- [x] Paris (The Merge)
+- [x] Shanghai
+- [x] Cancun
+- [x] Prague
+- [x] Osaka
+- [ ] Amsterdam
 
 ---
 
