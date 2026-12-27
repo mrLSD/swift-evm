@@ -39,19 +39,21 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
-          range="$BASE..$HEAD_SHA"
+          select_all() { build=true; linux=true; lint=true; crypto_tests=true; kat=true; }
+          # Prefixes each workflow line with its job, or with "workflow" outside the jobs.
+          label_jobs() {
+            awk '/^[^ #]/ { job = "workflow" } /^jobs:/ { jobs = 1 }
+                 jobs && /^  [A-Za-z0-9_-]+:$/ { job = substr($1, 1, length($1) - 1) } { print job, $0 }'
+          }
+
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            range="$BASE...$HEAD_SHA"
+            BASE=$(git merge-base "$BASE" "$HEAD_SHA") || BASE=
           fi
 
-          build=true
-          linux=true
-          lint=true
-          crypto_tests=true
-          kat=true
+          select_all
           # An unavailable diff keeps all checks enabled. Renames check both paths.
           if [[ -n "$BASE" && -n "$HEAD_SHA" ]] &&
-              git diff --no-renames --name-only -z "$range" -- > "$RUNNER_TEMP/paths"; then
+              git diff --no-renames --name-only -z "$BASE..$HEAD_SHA" -- > "$RUNNER_TEMP/paths"; then
             build=false
             linux=false
             lint=false
@@ -60,13 +62,28 @@ jobs:
             while IFS= read -r -d '' path; do
               case "$path" in
                 .swiftlint.yml|.swiftformat|.github/ci/check-swift-conditions.swift) lint=true ;;
-                README.md|CHANGELOG.md|TODO.md|LICENSE|docs/*|.github/logo*.png|.coderabbit.yaml|.spi.yml|.gitignore) ;;
+                README.md|CONTRIBUTING.md|CHANGELOG.md|TODO.md|LICENSE|docs/*|.github/logo*.png|.coderabbit.yaml|.spi.yml|.gitignore) ;;
                 Tests/InterpreterTests/*|Tests/PrimitiveTypesTests/*) build=true; lint=true ;;
                 Sources/Interpreter/*) build=true; linux=true; lint=true ;;
                 .github/ci/consumer/*) linux=true; lint=true ;;
                 .codecov.yml) build=true; crypto_tests=true ;;
+                .github/ci/test-macos.swift) build=true; lint=true; crypto_tests=true ;;
                 Tests/EVMCryptoTests/*) build=true; lint=true; crypto_tests=true; kat=true ;;
-                *) build=true; linux=true; lint=true; crypto_tests=true; kat=true; break ;;
+                .github/workflows/swift.yaml)
+                  jobs=$(diff <(git show "$BASE:$path" | label_jobs) <(git show "$HEAD_SHA:$path" | label_jobs) |
+                    sed -n 's/^[<>] \([^ ]*\).*/\1/p' | sort -u) || true
+                  for job in ${jobs:-workflow}; do
+                    case "$job" in
+                      lint) lint=true ;;
+                      linux) linux=true ;;
+                      build) build=true; crypto_tests=true ;;
+                      # The Keccak job starts only after a successful build.
+                      keccak) build=true; crypto_tests=true; kat=true ;;
+                      *) select_all ;;
+                    esac
+                  done
+                  ;;
+                *) select_all ;;
               esac
             done < "$RUNNER_TEMP/paths"
           fi
@@ -124,41 +141,28 @@ jobs:
           swift sdk install "$SDK_URL" --checksum "$SDK_CHECKSUM"
           swift build -c debug --swift-sdk x86_64-swift-linux-musl
           "$(swift build -c debug --swift-sdk x86_64-swift-linux-musl --show-bin-path)/Consumer"
+      - name: Build TinyKeccak with full tracing
+        run: swift build -c debug --enable-all-traits
 
   build:
-    name: Build & test package${{ matrix.backend == 'TinyKeccak' && ' - TinyKeccak' || '' }}${{ matrix.tracing_suffix }}
+    name: Test macOS - ${{ matrix.backend }}
     needs: changes
     if: needs.changes.outputs.build == 'true'
     runs-on: macos-latest
-    timeout-minutes: 10
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix:
         backend: ${{ fromJSON(needs.changes.outputs.crypto_tests == 'true' && '["CryptoSwift","TinyKeccak"]' || '["CryptoSwift"]') }}
-        tracing: ['off', basic, full]
-        include:
-          - tracing: full
-            tracing_suffix: ' - full tracing'
-            traits: TraceCallTrace,TraceGasCalculation,TraceStackInOut,TraceHideUnchanged,TraceHideMemory,TraceHideStack,TraceHideStorage,TraceStorageHexValue,TraceOpcodeHexValue
-          - tracing: basic
-            tracing_suffix: ' - Tracing'
-            traits: Tracing
+    env:
+      BACKEND: ${{ matrix.backend }}
+      EVM_RUN_CRYPTO_TESTS: ${{ needs.changes.outputs.crypto_tests }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Select toolchain and traits
+      - name: Identify toolchain
         id: config
-        env:
-          BACKEND: ${{ matrix.backend }}
-          TRACING_TRAITS: ${{ matrix.traits }}
         run: |
-          traits=$TRACING_TRAITS
-          if [[ "$BACKEND" == TinyKeccak ]]; then traits="TinyKeccak${traits:+,$traits}"; fi
-          flags=--disable-default-traits
-          if [[ -n "$traits" ]]; then flags="--traits $traits"; fi
-          echo "SWIFT_FLAGS=$flags" >> "$GITHUB_ENV"
           { xcodebuild -version; swift --version; xcrun --show-sdk-path; pwd; echo "${ImageVersion:-}"; } | tee "$RUNNER_TEMP/toolchain"
           echo "toolchain=$(shasum -a 256 "$RUNNER_TEMP/toolchain" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
@@ -174,46 +178,28 @@ jobs:
             .build/*/debug/*
             !.build/*/debug/codecov
             !.build/*/debug/index
-          key: debug-v1-${{ runner.arch }}-${{ steps.config.outputs.toolchain }}-${{ matrix.backend }}-${{ matrix.tracing }}-${{ hashFiles('Package.swift', 'Package.resolved', '.github/workflows/swift.yaml') }}-${{ hashFiles('Sources/**', 'Tests/**') }}
+          key: debug-v1-${{ runner.arch }}-${{ steps.config.outputs.toolchain }}-${{ matrix.backend }}-${{ hashFiles('Package.swift', 'Package.resolved', '.github/workflows/swift.yaml', '.github/ci/test-macos.swift') }}-${{ hashFiles('Sources/**', 'Tests/**') }}
           restore-keys: |
-            debug-v1-${{ runner.arch }}-${{ steps.config.outputs.toolchain }}-${{ matrix.backend }}-${{ matrix.tracing }}-${{ hashFiles('Package.swift', 'Package.resolved', '.github/workflows/swift.yaml') }}-
+            debug-v1-${{ runner.arch }}-${{ steps.config.outputs.toolchain }}-${{ matrix.backend }}-${{ hashFiles('Package.swift', 'Package.resolved', '.github/workflows/swift.yaml', '.github/ci/test-macos.swift') }}-
 
-      - name: Build debug and release
-        run: |
-          read -ra flags <<< "$SWIFT_FLAGS"
-          swift build -c debug "${flags[@]}"
-          swift build -c release "${flags[@]}"
-
-      - name: Test debug and export LCOV
-        env:
-          EVM_RUN_CRYPTO_TESTS: ${{ needs.changes.outputs.crypto_tests }}
-        run: |
-          read -ra flags <<< "$SWIFT_FLAGS"
-          swift test -c debug --verbose --enable-code-coverage "${flags[@]}" 2>&1 | tee "$RUNNER_TEMP/swift-test.log"
-          if ! grep -Eq '^[[:space:]]*Executed [1-9][0-9]* tests?, with 0 failures' "$RUNNER_TEMP/swift-test.log"; then
-            echo "::error::XCTest did not report a nonempty successful test run"
-            exit 1
-          fi
-          bin=$(swift build -c debug --show-bin-path "${flags[@]}")
-          mkdir -p coverage
-          xcrun llvm-cov export -format=lcov \
-            "$bin/SwiftEVMPackageTests.xctest/Contents/MacOS/SwiftEVMPackageTests" \
-            -instr-profile="$bin/codecov/default.profdata" \
-            -ignore-filename-regex='(^|/)(\.build|Tests)/' > coverage/lcov.info
-          awk '
-            /^SF:/ { source = $0 ~ /^SF:(.*\/)?Sources\/.+\.swift$/ }
-            source && /^DA:[0-9]+,[0-9]+/ { found = 1; exit }
-            END { exit !found }
-          ' coverage/lcov.info
+      # The modes share one runner. A failed mode fails the job without hiding the others.
+      - name: Test without tracing
+        run: swift .github/ci/test-macos.swift off
+      - name: Test with basic tracing
+        if: ${{ !cancelled() }}
+        run: swift .github/ci/test-macos.swift basic Tracing
+      - name: Test with full tracing
+        if: ${{ !cancelled() }}
+        run: swift .github/ci/test-macos.swift full TraceCallTrace,TraceGasCalculation,TraceStackInOut,TraceHideUnchanged,TraceHideMemory,TraceHideStack,TraceHideStorage,TraceStorageHexValue,TraceOpcodeHexValue
 
       - name: Upload LCOV
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: coverage/lcov.info
+          files: coverage/off.info,coverage/basic.info,coverage/full.info
           disable_search: true
           flags: swift
-          name: ${{ matrix.backend }}-${{ matrix.tracing }}
+          name: ${{ matrix.backend }}
           fail_ci_if_error: true
 
   keccak:
@@ -221,7 +207,6 @@ jobs:
     needs: [changes, build]
     if: needs.changes.outputs.kat == 'true'
     runs-on: macos-latest
-    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -236,12 +221,18 @@ jobs:
           EVM_KECCAK_EXTREMELY_LONG_KAT: "1"
         run: |
           set -euo pipefail
-          flags=(--disable-default-traits)
-          if [[ "$BACKEND" == TinyKeccak ]]; then flags=(--traits TinyKeccak); fi
-          # The shared XCTest bundle contains @testable imports.
+          case "${BACKEND:-}" in
+            CryptoSwift) flags=(--disable-default-traits) ;;
+            TinyKeccak) flags=(--traits TinyKeccak) ;;
+            *) echo "::error::BACKEND must be CryptoSwift or TinyKeccak"; exit 1 ;;
+          esac
+          # The test targets contain @testable imports.
           swift build -c release --build-tests -Xswiftc -enable-testing "${flags[@]}"
           bin=$(swift build -c release --show-bin-path "${flags[@]}")
-          xcrun xctest -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$bin/SwiftEVMPackageTests.xctest" \
+          # The native build system links all test targets into one bundle; Swift Build gives each its own.
+          bundle="$bin/SwiftEVMPackageTests.xctest"
+          if [[ ! -d "$bundle" ]]; then bundle="$bin/EVMCryptoTests.xctest"; fi
+          xcrun xctest -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$bundle" \
             2>&1 | tee "$RUNNER_TEMP/keccak.log"
           grep -E "^Test Case '.*Keccak256OneGiBSpec .*matches ExtremelyLongMsgKAT_256 for one GiB.* passed" "$RUNNER_TEMP/keccak.log"
 
