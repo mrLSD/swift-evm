@@ -114,6 +114,16 @@ jobs:
           swift build -c debug
           swift build -c release
           "$(swift build -c debug --show-bin-path)/Consumer"
+      - name: Build and run the client with Musl
+        working-directory: .github/ci/consumer
+        env:
+          # The static Linux SDK must match the container's Swift version.
+          SDK_URL: https://download.swift.org/swift-6.2.4-release/static-sdk/swift-6.2.4-RELEASE/swift-6.2.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+          SDK_CHECKSUM: 24bdf84495dd31a6de2eb679647c1982b747bfbfe1a2060c779d84dcecd902a4
+        run: |
+          swift sdk install "$SDK_URL" --checksum "$SDK_CHECKSUM"
+          swift build -c debug --swift-sdk x86_64-swift-linux-musl
+          "$(swift build -c debug --swift-sdk x86_64-swift-linux-musl --show-bin-path)/Consumer"
 
   build:
     name: Build & test package${{ matrix.backend == 'TinyKeccak' && ' - TinyKeccak' || '' }}${{ matrix.tracing_suffix }}

@@ -272,7 +272,6 @@ final class InstructionLogSpec: QuickSpec {
             }
             #endif
 
-            #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("reports a fatal error without emitting on allocation or reallocation failure") {
                 for initialized in [false, true] {
                     let memory = FailingAllocationMemory(limit: .max)
@@ -296,7 +295,6 @@ final class InstructionLogSpec: QuickSpec {
                     expect(memory.get(offset: 0, size: 1)).to(equal([initialized ? 0xab : 0]))
                 }
             }
-            #endif
 
             it("keeps event order and independent data snapshots across MSTORE8 instructions") {
                 let code: [UInt8] = [

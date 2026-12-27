@@ -401,7 +401,6 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                 expect(m.gas.remaining).to(equal(0))
             }
 
-            #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("reports allocation failure before consuming the stack or fetching code") {
                 for initialized in [false, true] {
                     let memory = FailingAllocationMemory(limit: .max)
@@ -423,7 +422,6 @@ final class InstructionExtCodeCopySpec: QuickSpec {
                     expect(handler.codeRequests).to(beEmpty())
                 }
             }
-            #endif
 
             #if TRACING
             it("traces all four operands and the complete gas charge") {

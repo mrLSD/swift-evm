@@ -3,7 +3,6 @@ import Nimble
 import PrimitiveTypes
 import Quick
 
-#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
 final class FailingAllocationMemory: Memory {
     var failAllocations = false
     var allocationSizes: [Int] = []
@@ -22,7 +21,6 @@ final class FailingAllocationMemory: Memory {
         return resized
     }
 }
-#endif
 
 final class InterpreterMemorySpec: QuickSpec {
     override class func spec() {
@@ -63,7 +61,6 @@ final class InterpreterMemorySpec: QuickSpec {
                     expect(memory.get(offset: 0, size: 32)).to(equal([0xAB] + [UInt8](repeating: 0, count: 31)))
                 }
 
-                #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
                 it("rejects limits and rounding overflow before calling the allocator") {
                     let bounded = FailingAllocationMemory(limit: 33)
                     expect(bounded.resize(end: 33)).to(beFalse())
@@ -79,7 +76,6 @@ final class InterpreterMemorySpec: QuickSpec {
                     }
                     expect(unlimited.allocationSizes).to(beEmpty())
                 }
-                #endif
             }
 
             context("access to expanded ranges") {
@@ -180,7 +176,6 @@ final class InterpreterMemorySpec: QuickSpec {
                 }
             }
 
-            #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             context("allocation failure") {
                 it("preserves length and contents when allocation or reallocation fails, and can retry") {
                     let memory = FailingAllocationMemory(limit: .max)
@@ -241,7 +236,6 @@ final class InterpreterMemorySpec: QuickSpec {
                     }
                 }
             }
-            #endif
 
             context("initialization") {
                 it("should have a length of 0 after initialization") {

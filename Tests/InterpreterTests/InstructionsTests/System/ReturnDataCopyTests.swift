@@ -321,7 +321,6 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                 expect(handler.logs).to(beEmpty())
             }
 
-            #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS) || os(Linux)
             it("reports allocation failure without consuming operands or changing return data") {
                 for initialized in [false, true] {
                     let memory = FailingAllocationMemory(limit: .max)
@@ -342,7 +341,6 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                     expect(m.returnData.buffer).to(equal([0xab]))
                 }
             }
-            #endif
 
             #if TRACING
             it("traces all three operands, memory and the full gas charge") {
