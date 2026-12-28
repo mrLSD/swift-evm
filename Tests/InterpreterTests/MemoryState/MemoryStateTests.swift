@@ -1,4 +1,5 @@
 import EVMCrypto
+import Foundation
 @testable import Interpreter
 import Nimble
 import PrimitiveTypes
@@ -603,7 +604,7 @@ final class MemoryStateSpec: QuickSpec {
                     expect(backend.accounts[backend.address1]).to(beNil())
                 }
 
-                it("should lookup account recursively in parent states") {
+                it("finds an account in a parent state") {
                     let backend = MockBackend()
                     let parentState = MemoryState(backend: backend, hardFork: .Berlin)
                     parentState.accounts[backend.address1] = StateAccount(basic: BasicAccount(balance: U256(from: 500), nonce: 10), code: [10, 20], reset: true)
@@ -1687,7 +1688,7 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.isCold(addr1)).to(beFalse())
                 }
 
-                it("should check cold status recursively in parent states") {
+                it("checks parent states for a warm address") {
                     let backend = MockBackend()
                     let parentState = MemoryState(backend: backend, hardFork: .Berlin)
                     parentState.metadata.accessAddress(addr1)
@@ -1701,7 +1702,7 @@ final class MemoryStateSpec: QuickSpec {
                     expect(childState.isCold(addr2)).to(beTrue())
                 }
 
-                it("should treat absent metadata.accessed as cold (recursiveIsCold nil branch)") {
+                it("treats addresses and storage as cold without an access journal") {
                     let backend = MockBackend()
                     // Frontier hardFork => metadata.accessed is nil
                     let state = MemoryState(backend: backend, hardFork: .Frontier)
@@ -1728,7 +1729,7 @@ final class MemoryStateSpec: QuickSpec {
                     expect(state.isStorageCold(address: addr1, key: key1)).to(beFalse())
                 }
 
-                it("should check storage cold status recursively in parent states") {
+                it("checks parent states for a warm storage slot") {
                     let backend = MockBackend()
                     let parentState = MemoryState(backend: backend, hardFork: .Berlin)
                     parentState.metadata.accessStorage(address: addr1, key: key1)
@@ -1752,6 +1753,181 @@ final class MemoryStateSpec: QuickSpec {
                 let val1 = H256(from: [UInt8](repeating: 0xaa, count: 32))
                 let val2 = H256(from: [UInt8](repeating: 0xbb, count: 32))
                 let val3 = H256(from: [UInt8](repeating: 0xcc, count: 32))
+
+                // Depth 1024 is the EVM boundary. A longer chain built directly through MemoryState
+                // also stresses lookups whose recursive calls used less stack per frame.
+                for depth: UInt in [1024, 8192] {
+                    it("reads and releases open journals at depth \(depth) on a 512 KiB stack") {
+                        let beforeBerlin = HardFork.allCases.prefix(while: { $0 != .Berlin })
+                        expect(beforeBerlin.last).to(equal(.Istanbul))
+                        expect(HardFork.allCases.dropFirst(beforeBerlin.count).first).to(equal(.Berlin))
+
+                        let finished = DispatchSemaphore(value: 0)
+                        let worker = Thread {
+                            defer { finished.signal() }
+                            for fork in HardFork.allCases {
+                                let detail = "fork \(fork), depth \(depth)"
+                                weak var root: MemoryState?
+                                do {
+                                    let backend = MockBackend()
+                                    backend.storages[.ZERO] = [key1: val3]
+                                    let state = MemoryState(backend: backend, hardFork: fork)
+                                    state.resetStorage(address: .ZERO)
+                                    state.deposit(address: addr1, value: U256(from: 42))
+                                    state.setStorage(address: addr1, key: key1, value: val1)
+                                    state.setTStorage(address: addr1, key: key1, value: val2)
+                                    state.metadata.accessAddress(addr1)
+                                    state.metadata.accessStorage(address: addr2, key: key1)
+                                    state.setCreated(address: addr1)
+                                    state.setDeleted(address: addr2)
+
+                                    // The transaction root has no depth. Its first child has depth zero.
+                                    state.enter(isStatic: false)
+                                    root = state.parent
+                                    expect(root).toNot(beNil(), description: detail)
+                                    for _ in 0 ..< depth {
+                                        state.enter(isStatic: false)
+                                    }
+
+                                    expect(state.metadata.depth).to(equal(depth), description: detail)
+                                    expect(state.knownAccount(addr1)?.basic.balance).to(equal(U256(from: 42)), description: detail)
+                                    expect(state.knownAccount(addr2)).to(beNil(), description: detail)
+                                    expect(state.knownStorage(address: addr1, key: key1)).to(equal(val1), description: detail)
+                                    expect(state.knownStorage(address: addr1, key: key2)).to(beNil(), description: detail)
+                                    expect(state.knownStorage(address: .ZERO, key: key1)).to(equal(H256.ZERO), description: detail)
+                                    expect(state.originalStorage(address: .ZERO, index: key1)).to(equal(H256.ZERO), description: detail)
+                                    expect(backend.storageRequests).to(equal(0), description: detail)
+                                    expect(state.originalStorage(address: backend.sender, index: key1)).to(equal(H256(from: U256(from: 555))), description: detail)
+                                    expect(backend.storageRequests).to(equal(1), description: detail)
+                                    expect(state.knownTStorage(address: addr1, key: key1)).to(equal(val2), description: detail)
+                                    expect(state.knownTStorage(address: addr1, key: key2)).to(beNil(), description: detail)
+                                    expect(state.isCold(addr1)).to(equal(beforeBerlin.contains(fork)), description: detail)
+                                    expect(state.isCold(addr2)).to(beTrue(), description: detail)
+                                    expect(state.isStorageCold(address: addr2, key: key1)).to(equal(beforeBerlin.contains(fork)), description: detail)
+                                    expect(state.isStorageCold(address: addr2, key: key2)).to(beTrue(), description: detail)
+                                    expect(state.isCreated(addr1)).to(beTrue(), description: detail)
+                                    expect(state.isCreated(addr2)).to(beFalse(), description: detail)
+                                    expect(state.isDeleted(addr2)).to(beTrue(), description: detail)
+                                    expect(state.isDeleted(addr1)).to(beFalse(), description: detail)
+                                }
+                                expect(root).to(beNil(), description: detail)
+                            }
+                        }
+                        worker.stackSize = 512 * 1024
+                        worker.start()
+                        // Keep this example active until the worker has finished all its assertions.
+                        finished.wait()
+                    }
+                }
+
+                it("keeps the ancestors of a separately retained frame when releasing its children") {
+                    for fork in HardFork.allCases {
+                        var state: MemoryState? = MemoryState(backend: MockBackend(), hardFork: fork)
+                        state?.setStorage(address: addr1, key: key1, value: val1)
+                        for _ in 0 ..< 3 {
+                            state?.enter(isStatic: false)
+                        }
+
+                        let shared = state?.parent?.parent
+                        weak var child: MemoryState?
+                        child = state?.parent
+                        expect(child).toNot(beNil(), description: "fork \(fork)")
+                        state = nil
+
+                        expect(child).to(beNil(), description: "fork \(fork)")
+                        expect(shared?.knownStorage(address: addr1, key: key1)).to(equal(val1), description: "fork \(fork)")
+                    }
+                }
+
+                it("keeps the nearest writes and stops at an older reset even through a touched account") {
+                    for fork in HardFork.allCases {
+                        let detail = "fork \(fork)"
+                        let backend = MockBackend()
+                        let address = backend.sender
+                        let state = MemoryState(backend: backend, hardFork: fork)
+                        state.touch(address: address)
+                        state.setStorage(address: address, key: key1, value: val1)
+                        state.setStorage(address: address, key: key2, value: val1)
+                        state.setTStorage(address: address, key: key1, value: val1)
+                        state.setTStorage(address: address, key: key2, value: val2)
+                        state.enter(isStatic: false)
+                        state.resetStorage(address: address)
+                        state.setStorage(address: address, key: key2, value: val3)
+                        state.enter(isStatic: false)
+                        state.resetBalance(address: address)
+                        state.setTStorage(address: address, key: key1, value: .ZERO)
+                        state.enter(isStatic: false)
+
+                        expect(state.knownAccount(address)?.basic.balance).to(equal(U256.ZERO), description: detail)
+                        expect(state.knownStorage(address: address, key: key1)).to(equal(H256.ZERO), description: detail)
+                        expect(state.knownStorage(address: address, key: key2)).to(equal(val3), description: detail)
+                        expect(state.originalStorage(address: address, index: key1)).to(equal(H256.ZERO), description: detail)
+                        expect(backend.storageRequests).to(equal(0), description: detail)
+                        expect(state.knownTStorage(address: address, key: key1)).to(equal(H256.ZERO), description: detail)
+                        expect(state.knownTStorage(address: address, key: key2)).to(equal(val2), description: detail)
+                    }
+                }
+
+                it("shadows root values halfway down the call chain and restores them on revert") {
+                    let beforeBerlin = HardFork.allCases.prefix(while: { $0 != .Berlin })
+                    expect(beforeBerlin.last).to(equal(.Istanbul))
+                    expect(HardFork.allCases.dropFirst(beforeBerlin.count).first).to(equal(.Berlin))
+                    for fork in HardFork.allCases {
+                        let detail = "fork \(fork)"
+                        let backend = MockBackend()
+                        let state = MemoryState(backend: backend, hardFork: fork)
+                        let address = backend.sender
+                        state.touch(address: address)
+                        state.setStorage(address: address, key: key1, value: val1)
+                        state.setTStorage(address: address, key: key1, value: val2)
+
+                        for _ in 0 ... 512 {
+                            state.enter(isStatic: false)
+                        }
+
+                        state.deposit(address: address, value: U256(from: 1))
+                        state.resetStorage(address: address)
+                        state.setStorage(address: address, key: key2, value: val3)
+                        state.setTStorage(address: address, key: key1, value: .ZERO)
+                        state.metadata.accessAddress(address)
+                        state.metadata.accessStorage(address: address, key: key1)
+                        state.setCreated(address: addr1)
+                        state.setDeleted(address: addr2)
+
+                        for _ in 0 ..< 512 {
+                            state.enter(isStatic: true)
+                        }
+
+                        expect(state.metadata.depth).to(equal(1024), description: detail)
+                        expect(state.knownAccount(address)?.basic.balance).to(equal(U256(from: 3004)), description: detail)
+                        expect(state.knownStorage(address: address, key: key1)).to(equal(H256.ZERO), description: detail)
+                        expect(state.knownStorage(address: address, key: key2)).to(equal(val3), description: detail)
+                        expect(state.originalStorage(address: address, index: key1)).to(equal(H256.ZERO), description: detail)
+                        expect(backend.storageRequests).to(equal(0), description: detail)
+                        expect(state.knownTStorage(address: address, key: key1)).to(equal(H256.ZERO), description: detail)
+                        expect(state.isCold(address)).to(equal(beforeBerlin.contains(fork)), description: detail)
+                        expect(state.isStorageCold(address: address, key: key1)).to(equal(beforeBerlin.contains(fork)), description: detail)
+                        expect(state.isCreated(addr1)).to(beTrue(), description: detail)
+                        expect(state.isDeleted(addr2)).to(beTrue(), description: detail)
+
+                        // Discard the empty static frames and the frame that made the changes.
+                        for _ in 0 ... 512 {
+                            state.exitRevert()
+                        }
+
+                        expect(state.metadata.depth).to(equal(511), description: detail)
+                        expect(state.knownAccount(address)?.basic.balance).to(equal(U256(from: 3003)), description: detail)
+                        expect(state.knownStorage(address: address, key: key1)).to(equal(val1), description: detail)
+                        expect(state.knownStorage(address: address, key: key2)).to(beNil(), description: detail)
+                        expect(state.originalStorage(address: address, index: key1)).to(equal(H256(from: U256(from: 555))), description: detail)
+                        expect(backend.storageRequests).to(equal(1), description: detail)
+                        expect(state.knownTStorage(address: address, key: key1)).to(equal(val2), description: detail)
+                        expect(state.isCold(address)).to(beTrue(), description: detail)
+                        expect(state.isStorageCold(address: address, key: key1)).to(beTrue(), description: detail)
+                        expect(state.isCreated(addr1)).to(beFalse(), description: detail)
+                        expect(state.isDeleted(addr2)).to(beFalse(), description: detail)
+                    }
+                }
 
                 it("reads the grandparent's balance and account flags through an untouched parent") {
                     for fork in HardFork.allCases {
