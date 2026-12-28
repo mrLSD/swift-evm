@@ -209,9 +209,9 @@ final class ExecutorSpec: QuickSpec {
                     // The mixed call needs 50320 gas. Calldata alone costs 21020 with a floor of 21050.
                     // Exercise a short execution budget, a limit below the floor and failure of both checks.
                     let insufficient: [(cost: TransactionCost, limit: UInt64, spent: UInt64)] = [
-                        (mixedCost, 50_326, 7),
-                        (calldataCost, 21_049, 0), (calldataCost, 21_049, 1),
-                        (calldataCost, 21_050, 31), (calldataCost, 21_019, 0), (calldataCost, 0, 0),
+                        (mixedCost, 50326, 7),
+                        (calldataCost, 21049, 0), (calldataCost, 21049, 1),
+                        (calldataCost, 21050, 31), (calldataCost, 21019, 0), (calldataCost, 0, 0),
                     ]
 
                     for fork in HardFork.allCases {
@@ -255,13 +255,13 @@ final class ExecutorSpec: QuickSpec {
                         }
 
                         // Charging the list must neither warm its entries nor clear the existing journal.
-                        let mixed = chargedExecutor(limit: 100_000, spent: 7)
+                        let mixed = chargedExecutor(limit: 100000, spent: 7)
                         let beforeGas = mixed.gasometer
                         let result = mixed.recordTransaction(cost: mixedCost)
 
                         expect(result).to(beSuccess(), description: detail)
-                        expect(mixed.gasometer.remaining).to(equal(49_673), description: detail)
-                        expect(mixed.gasometer.floorGas).to(equal(21_050), description: detail)
+                        expect(mixed.gasometer.remaining).to(equal(49673), description: detail)
+                        expect(mixed.gasometer.floorGas).to(equal(21050), description: detail)
                         expect(mixed.gasometer.limit).to(equal(beforeGas.limit), description: detail)
                         expect(mixed.gasometer.refunded).to(equal(5), description: detail)
                         expect(mixed.gasometer.memoryGas).to(equal(beforeGas.memoryGas), description: detail)
@@ -363,7 +363,8 @@ final class ExecutorSpec: QuickSpec {
                         let transfer = Transfer(source: .ZERO, target: .MAX, value: .ZERO)
                         let context = Machine.Context(targetAddress: .MAX, callerAddress: .ZERO, callValue: .ZERO)
                         guard case let .Trap(frame) = executor.callInner(codeAddress: .MAX, transfer: transfer, input: [0],
-                                                                        targetGas: 30000, context: context) else {
+                                                                         targetGas: 30000, context: context)
+                        else {
                             fail("Expected the full execution budget")
                             continue
                         }
@@ -478,10 +479,10 @@ final class ExecutorSpec: QuickSpec {
                         backend.codes[address] = [Opcode.PUSH1.rawValue, 1, Opcode.POP.rawValue, Opcode.STOP.rawValue]
                         backend.accounts[caller] = .init(balance: U256(from: 10), nonce: 0)
                         backend.accounts[address] = .init(balance: U256(from: 3), nonce: 0)
-                        let executor = chargedExecutor(fork, backend: backend, limit: 100_000)
+                        let executor = chargedExecutor(fork, backend: backend, limit: 100000)
                         let state = executor.state
                         let root = executor.gasometer
-                        guard case let .Trap(frame) = call(executor, to: address, value: 7, gas: 100_000, data: []) else {
+                        guard case let .Trap(frame) = call(executor, to: address, value: 7, gas: 100000, data: []) else {
                             fail("Expected a prepared frame on \(fork)")
                             continue
                         }
@@ -635,7 +636,7 @@ final class ExecutorSpec: QuickSpec {
                         let detail = "fork \(fork)"
                         let backend = MockBackend()
                         backend.codes[address] = [
-                            Opcode.PUSH1.rawValue, 0xAB, Opcode.PUSH1.rawValue, 32, Opcode.MSTORE.rawValue,
+                            Opcode.PUSH1.rawValue, 0xab, Opcode.PUSH1.rawValue, 32, Opcode.MSTORE.rawValue,
                             Opcode.GAS.rawValue, Opcode.STOP.rawValue,
                         ]
                         backend.codes[delegate] = [Opcode.PUSH1.rawValue, 1, Opcode.POP.rawValue, Opcode.STOP.rawValue]
@@ -658,7 +659,8 @@ final class ExecutorSpec: QuickSpec {
                         let context = Machine.Context(targetAddress: delegate, callerAddress: address, callValue: .ZERO)
                         expect(parent.gas.recordCost(cost: 40)).to(beTrue())
                         guard case let .Trap(inner) = executor.prepareCall(codeAddress: delegate, transfer: transfer, input: [],
-                                                                            gasLimit: 40, context: context) else {
+                                                                           gasLimit: 40, context: context)
+                        else {
                             fail("Expected a child on \(fork)")
                             continue
                         }
@@ -721,7 +723,8 @@ final class ExecutorSpec: QuickSpec {
                                 expect(parent.gas.recordCost(cost: 4000)).to(beTrue())
                                 let input = clear ? [] : U256(from: 7).toBigEndian
                                 guard case let .Trap(inner) = executor.prepareCall(codeAddress: delegate, transfer: transfer,
-                                                                                 input: input, gasLimit: 4000, context: context) else {
+                                                                                   input: input, gasLimit: 4000, context: context)
+                                else {
                                     fail("Expected a child on \(detail)")
                                     break
                                 }
@@ -851,7 +854,7 @@ final class ExecutorSpec: QuickSpec {
                         expect(executor.gasometer.floorGas).to(equal(21090), description: detail)
                         executor.warmAddressesAndStorage(caller: caller, address: address, accessList: [])
 
-                        guard case .Trap(let frame) = call(executor, to: address, value: 0, gas: 21090) else {
+                        guard case let .Trap(frame) = call(executor, to: address, value: 0, gas: 21090) else {
                             fail("Expected a prepared frame on \(fork)")
                             continue
                         }
@@ -901,7 +904,7 @@ final class ExecutorSpec: QuickSpec {
                             expect(executor.gasometer.refunded).to(equal(item.refund), description: detail)
                             expect(backend.existsRequests).to(beEmpty(), description: detail)
 
-                            guard case .Trap(let frame) = call(executor, to: address, value: 0, gas: item.limit) else {
+                            guard case let .Trap(frame) = call(executor, to: address, value: 0, gas: item.limit) else {
                                 fail("Expected a delegated call frame on \(detail)")
                                 continue
                             }
@@ -1003,6 +1006,56 @@ final class ExecutorSpec: QuickSpec {
                     }
                 }
 
+                it("commits the transfer before Paris and rolls it back if PREVRANDAO is missing from Paris onward") {
+                    let beforeParis = HardFork.allCases.prefix(while: { $0 != .Paris })
+                    let fromParis = HardFork.allCases.drop(while: { $0 != .Paris })
+                    expect(beforeParis.last).to(equal(.London))
+                    expect(fromParis.first).to(equal(.Paris))
+
+                    for fork in HardFork.allCases {
+                        let detail = "fork \(fork)"
+                        let requiresRandomness = fromParis.contains(fork)
+                        let backend = MockBackend()
+                        backend.randomness = nil
+                        backend.accounts[caller] = .init(balance: U256(from: 10), nonce: 0)
+                        backend.codes[address] = [Opcode.PREVRANDAO.rawValue, Opcode.STOP.rawValue]
+                        let executor = chargedExecutor(fork, backend: backend, limit: 21100)
+                        executor.gasometer.recordRefund(refund: 19)
+
+                        let floor = executor.gasometer.floorGas
+                        guard case let .Trap(frame) = call(executor, to: address, value: 4, gas: 40, data: []) else {
+                            fail("Expected a call on \(fork)")
+                            continue
+                        }
+
+                        let machine = frame.inner.machine
+                        expect(executor.state.basic(address: address).balance).to(equal(U256(from: 4)), description: detail)
+                        machine.gas.recordRefund(refund: 7)
+
+                        machine.evalLoop()
+
+                        guard case let .Exit(reason) = machine.machineStatus else {
+                            fail("Expected an exit on \(fork)")
+                            continue
+                        }
+
+                        let expected: Machine.ExitReason = requiresRandomness ? .Fatal(.MissingBlockRandomness) : .Success(.Stop)
+                        expect(reason).to(equal(expected), description: detail)
+                        expect(machine.gas.remaining).to(equal(38), description: detail)
+                        expect(machine.gas.refunded).to(equal(7), description: detail)
+                        expect(machine.stack.data).to(equal(requiresRandomness ? [] : [U256(from: 999)]), description: detail)
+                        executor.exitSubstateForCall(reason: reason, gas: machine.gas, parentGas: &executor.gasometer)
+
+                        // Only a successful frame returns its 38 unused gas and adds its refund to the parent's 19.
+                        expect(executor.state.parent).to(beNil(), description: detail)
+                        expect(executor.state.basic(address: caller).balance).to(equal(U256(from: requiresRandomness ? 10 : 6)), description: detail)
+                        expect(executor.state.basic(address: address).balance).to(equal(U256(from: requiresRandomness ? 0 : 4)), description: detail)
+                        expect(executor.gasometer.remaining).to(equal(requiresRandomness ? 60 : 98), description: detail)
+                        expect(executor.gasometer.refunded).to(equal(requiresRandomness ? 19 : 26), description: detail)
+                        expect(executor.gasometer.floorGas).to(equal(floor), description: detail)
+                    }
+                }
+
                 it("reserves the available gas, transfers value and leaves the prepared machine unstarted") {
                     let beforeBerlin = HardFork.allCases.prefix(while: { $0 != .Berlin })
                     expect(beforeBerlin.last).to(equal(.Istanbul))
@@ -1038,7 +1091,7 @@ final class ExecutorSpec: QuickSpec {
                             expect(state?.parent).to(beNil())
                         }
 
-                        guard case .Trap(let frame) = call(executor, to: address, value: 7, gas: 100000) else {
+                        guard case let .Trap(frame) = call(executor, to: address, value: 7, gas: 100000) else {
                             fail("Expected an open call frame on \(fork)")
                             continue
                         }
@@ -1110,7 +1163,7 @@ final class ExecutorSpec: QuickSpec {
 
                             let executor = makeExecutor(fork, backend: backend, remainingGas: budget.available)
                             let state = executor.state
-                            guard case .Trap(let frame) = call(executor, to: address, value: 4, gas: budget.requested) else {
+                            guard case let .Trap(frame) = call(executor, to: address, value: 4, gas: budget.requested) else {
                                 fail("Expected a call frame with gas \(budget.child) on \(fork)")
                                 continue
                             }
@@ -1137,7 +1190,7 @@ final class ExecutorSpec: QuickSpec {
                         let executor = makeExecutor(fork, backend: backend)
                         let transfer = Transfer(source: caller, target: recipient, value: U256(from: 4))
                         let context = Machine.Context(targetAddress: address, callerAddress: caller, callValue: U256(from: 4))
-                        guard case .Trap(let frame) = executor.callInner(codeAddress: codeAddress, transfer: transfer, input: input,
+                        guard case let .Trap(frame) = executor.callInner(codeAddress: codeAddress, transfer: transfer, input: input,
                                                                          targetGas: 40, context: context)
                         else {
                             fail("Expected separate code, context and transfer addresses on \(fork)")
@@ -1161,7 +1214,7 @@ final class ExecutorSpec: QuickSpec {
                         let backend = MockBackend()
                         let executor = makeExecutor(fork, backend: backend)
                         let state = executor.state
-                        guard case .Trap(let frame) = call(executor, to: address, value: 0) else {
+                        guard case let .Trap(frame) = call(executor, to: address, value: 0) else {
                             fail("Expected an empty-code frame on \(fork)")
                             continue
                         }
@@ -1185,10 +1238,10 @@ final class ExecutorSpec: QuickSpec {
                             let executor = makeExecutor(fork, backend: backend)
                             let state = executor.state
                             switch (balance, call(executor, to: caller, value: 4)) {
-                            case (10, .Trap(let frame)):
+                            case let (10, .Trap(frame)):
                                 expect(state.accounts[caller]?.basic).to(equal(source))
                                 executor.exitSubstateForCall(reason: .Revert, gas: frame.inner.machine.gas, parentGas: &executor.gasometer)
-                            case (3, .Exit(let exit)):
+                            case let (3, .Exit(exit)):
                                 expect(exit.reason).to(equal(.Error(.OutOfFund)))
                                 expect(exit.output).to(beEmpty())
                             default:
@@ -1222,7 +1275,8 @@ final class ExecutorSpec: QuickSpec {
                             backend.basicRequests = []
                             expect(parent.gas.recordCost(cost: 20)).to(beTrue())
                             guard case let .Trap(child) = executor.prepareCall(codeAddress: delegate, transfer: transfer,
-                                                                             input: [], gasLimit: 20, context: context) else {
+                                                                               input: [], gasLimit: 20, context: context)
+                            else {
                                 fail("Expected the child to receive 5 on \(detail)")
                                 continue
                             }
@@ -1272,7 +1326,8 @@ final class ExecutorSpec: QuickSpec {
                             let meter = executor.gasometer
                             backend.basicRequests = []
                             guard case let .Exit(exit) = executor.prepareCall(codeAddress: delegate, transfer: transfer,
-                                                                            input: [], gasLimit: 20, context: context) else {
+                                                                              input: [], gasLimit: 20, context: context)
+                            else {
                                 fail("Expected insufficient journal funds on \(detail)")
                                 continue
                             }
@@ -1314,7 +1369,8 @@ final class ExecutorSpec: QuickSpec {
                         let context = Machine.Context(targetAddress: delegate, callerAddress: address, callValue: .ZERO)
                         expect(parent.gas.recordCost(cost: 20)).to(beTrue())
                         guard case let .Trap(child) = executor.prepareCall(codeAddress: delegate, transfer: transfer,
-                                                                         input: [], gasLimit: 20, context: context) else {
+                                                                           input: [], gasLimit: 20, context: context)
+                        else {
                             fail("Expected a call after the reset on \(detail)")
                             continue
                         }
@@ -1353,11 +1409,11 @@ final class ExecutorSpec: QuickSpec {
                             let beforeGas = executor.gasometer
 
                             switch (depth, call(executor, to: address, value: 4)) {
-                            case (1023, .Trap(let frame)):
+                            case let (1023, .Trap(frame)):
                                 expect(state.metadata.depth).to(equal(1024))
                                 expect(state.parent?.metadata.depth).to(equal(1023))
                                 executor.exitSubstateForCall(reason: .Revert, gas: frame.inner.machine.gas, parentGas: &executor.gasometer)
-                            case (1024, .Exit(let exit)):
+                            case let (1024, .Exit(exit)):
                                 expect(exit.reason).to(equal(.Error(.CallTooDeep)))
                                 expect(exit.output).to(beEmpty())
                                 expect(backend.basicRequests).to(beEmpty())
@@ -1391,7 +1447,7 @@ final class ExecutorSpec: QuickSpec {
                             let beforeGas = executor.gasometer
                             let beforeMetadata = state.metadata
 
-                            guard case .Exit(let exit) = call(executor, to: address, value: value, gas: 1000) else {
+                            guard case let .Exit(exit) = call(executor, to: address, value: value, gas: 1000) else {
                                 fail("Expected the call to be rejected on \(detail)")
                                 continue
                             }
@@ -1446,7 +1502,7 @@ final class ExecutorSpec: QuickSpec {
                         let state = executor.state
                         let before = state.metadata
                         let beforeGas = executor.gasometer
-                        guard case .Exit(let exit) = call(executor, to: address, value: 11) else {
+                        guard case let .Exit(exit) = call(executor, to: address, value: 11) else {
                             fail("Expected insufficient funds on \(fork)")
                             continue
                         }
@@ -1464,7 +1520,7 @@ final class ExecutorSpec: QuickSpec {
                         for _ in 0 ..< 2 {
                             var frame: Executor.TaggedRuntime?
                             weak var probe: Runtime?
-                            if case .Trap(let prepared) = call(executor, to: address, value: 4) {
+                            if case let .Trap(prepared) = call(executor, to: address, value: 4) {
                                 frame = prepared
                             } else {
                                 fail("Expected retry to prepare a frame on \(fork)")
@@ -1503,7 +1559,7 @@ final class ExecutorSpec: QuickSpec {
                         let backend = MockBackend()
                         backend.codes = [address: marker, delegate: [0xfe]]
                         let executor = makeExecutor(fork, backend: backend)
-                        guard case .Trap(let frame) = call(executor, to: address, value: 0) else {
+                        guard case let .Trap(frame) = call(executor, to: address, value: 0) else {
                             fail("Expected the recipient's designation on \(fork)")
                             continue
                         }
@@ -1533,7 +1589,7 @@ final class ExecutorSpec: QuickSpec {
                             state.metadata.accessAddress(address)
 
                             switch (value, call(executor, to: address, value: value)) {
-                            case (4, .Trap(let frame)):
+                            case let (4, .Trap(frame)):
                                 expect(frame.kind).to(equal(.Call(address)))
                                 expect(frame.inner.machine.code).to(equal([0x60, 0x42]))
                                 expect(frame.inner.machine.context.targetAddress).to(equal(address))
@@ -1543,7 +1599,7 @@ final class ExecutorSpec: QuickSpec {
                                 expect(state.metadata.accessed?.addresses).to(beEmpty())
                                 expect(state.parent?.isCold(delegate)).to(beFalse())
                                 executor.exitSubstateForCall(reason: .Revert, gas: frame.inner.machine.gas, parentGas: &executor.gasometer)
-                            case (11, .Exit(let exit)):
+                            case let (11, .Exit(exit)):
                                 expect(exit.reason).to(equal(.Error(.OutOfFund)))
                                 expect(exit.output).to(beEmpty())
                             default:
@@ -1572,7 +1628,7 @@ final class ExecutorSpec: QuickSpec {
                         let backend = MockBackend()
                         backend.codes = [address: item.recipientCode, delegate: code]
                         let executor = makeExecutor(.Prague, backend: backend, remainingGas: 2600)
-                        guard case .Trap(let frame) = call(executor, to: address, value: 0, gas: 2600) else {
+                        guard case let .Trap(frame) = call(executor, to: address, value: 0, gas: 2600) else {
                             fail("Expected an open frame for recipient code \(item.recipientCode)")
                             continue
                         }
@@ -1863,7 +1919,7 @@ final class ExecutorSpec: QuickSpec {
                             let gas = executor.gasometer
 
                             executor.authorizedAccounts([.init(authority: authority, address: delegate,
-                                                                             nonce: item.nonce, isValid: true)])
+                                                               nonce: item.nonce, isValid: true)])
 
                             expect(state.metadata.accessed?.addresses).to(equal(Set([authority])), description: detail)
                             expect(state.metadata.accessed?.authority).to(beEmpty(), description: detail)

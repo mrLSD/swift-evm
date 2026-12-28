@@ -119,6 +119,8 @@ public final class Machine {
         case ReadMemory
         /// The environment has no hash for a block inside the `BLOCKHASH` window; callers must abort the enclosing execution.
         case UnknownBlockHash
+        /// The host did not supply the required PREVRANDAO from Paris onward. Abort the enclosing execution.
+        case MissingBlockRandomness
     }
 
     /// Errors produced by memory-related operations.

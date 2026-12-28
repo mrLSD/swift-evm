@@ -68,7 +68,9 @@ enum BlockInstructions {
 
         if m.hardFork.isParis() {
             guard let randomness = m.handler.blockRandomness() else {
-                preconditionFailure("PREVRANDAO requires block randomness from Paris")
+                // Difficulty cannot substitute for missing consensus data after the Merge.
+                m.machineStatus = .Exit(.Fatal(.MissingBlockRandomness))
+                return
             }
             m.stackPush(value: U256(from: randomness))
         } else {

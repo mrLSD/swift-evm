@@ -17,7 +17,9 @@ public protocol Backend {
     func blockTimestamp() -> U256
     /// Environmental block difficulty.
     func blockDifficulty() -> U256
-    /// Get environmental block randomness.
+    /// Returns the block's PREVRANDAO in big-endian order (EIP-4399).
+    /// Required from Paris onward, including when the value is zero. Returning `nil` for
+    /// a PREVRANDAO request aborts execution with `Machine.ExitFatal.MissingBlockRandomness`.
     func blockRandomness() -> H256?
     /// Environmental block gas limit.
     func blockGasLimit() -> U256
