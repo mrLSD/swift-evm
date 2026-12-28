@@ -202,17 +202,18 @@ final class InstructionPrevrandaoSpec: QuickSpec {
                 }
             }
 
-            func filledStack(count: Int) -> Stack {
-                var stack = Stack()
-                for i in 0 ..< count {
-                    let push = stack.push(value: U256(from: UInt64(i)))
-                    expect(push).to(beSuccess())
+            // A stack cannot be copied between machines, so each one is filled from the same words.
+            func fillStack(_ machine: Machine, with words: [U256]) {
+                for word in words {
+                    if case let .failure(error) = machine.stack.push(value: word) {
+                        fail("Unexpected stack error during setup: \(error)")
+                        return
+                    }
                 }
-                return stack
             }
 
             it("rejects stack overflow before charging gas or querying the handler") {
-                let fullStack = filledStack(count: 1024)
+                let fullStack = (0 ..< 1024).map { U256(from: UInt64($0)) }
                 for fork in HardFork.allCases {
                     for budget: UInt64 in [0, 1, 2, 10] {
                         for randomness: H256? in [nil, .ZERO, H256(from: U256(from: 22))] {
@@ -220,12 +221,12 @@ final class InstructionPrevrandaoSpec: QuickSpec {
                             let m = TestMachine.machine(opcodes: [.PREVRANDAO], gasLimit: budget, memoryLimit: 32, hardFork: fork)
                             let handler = m.handler as! TestHandler
                             handler.blockRandomnessValue = randomness
-                            m.stack = fullStack
+                            fillStack(m, with: fullStack)
 
                             m.evalLoop()
 
                             expect(m.machineStatus).to(equal(.Exit(.Error(.StackOverflow))), description: detail)
-                            expect(m.stack.data).to(equal(fullStack.data), description: detail)
+                            expect(m.stack.data).to(equal(fullStack), description: detail)
                             expect(m.gas.remaining).to(equal(budget), description: detail)
                             expect(m.pc).to(equal(0), description: detail)
                             expect(handler.blockDifficultyRequests).to(equal(0), description: detail)
@@ -236,18 +237,18 @@ final class InstructionPrevrandaoSpec: QuickSpec {
             }
 
             it("leaves the last stack slot free when the host cannot supply PREVRANDAO") {
-                let stack = filledStack(count: 1023)
+                let stack = (0 ..< 1023).map { U256(from: UInt64($0)) }
                 for fork in fromParis {
                     let detail = "fork \(fork)"
                     let m = TestMachine.machine(opcodes: [.PREVRANDAO], gasLimit: 2, memoryLimit: 0, hardFork: fork)
                     let handler = m.handler as! TestHandler
                     handler.blockRandomnessValue = nil
-                    m.stack = stack
+                    fillStack(m, with: stack)
 
                     m.evalLoop()
 
                     expect(m.machineStatus).to(equal(.Exit(.Fatal(.MissingBlockRandomness))), description: detail)
-                    expect(m.stack.data).to(equal(stack.data), description: detail)
+                    expect(m.stack.data).to(equal(stack), description: detail)
                     expect(m.gas.remaining).to(equal(0), description: detail)
                     expect(m.pc).to(equal(0), description: detail)
                     expect(handler.blockDifficultyRequests).to(equal(0), description: detail)
@@ -256,17 +257,17 @@ final class InstructionPrevrandaoSpec: QuickSpec {
             }
 
             it("fills the last stack slot without changing existing values") {
-                let stack = filledStack(count: 1023)
+                let stack = (0 ..< 1023).map { U256(from: UInt64($0)) }
                 for (fork, expected) in forkValues {
                     let detail = "fork \(fork)"
                     let m = TestMachine.machine(opcodes: [.PREVRANDAO], gasLimit: 10, memoryLimit: 32, hardFork: fork)
-                    m.stack = stack
+                    fillStack(m, with: stack)
                     let handler = m.handler as! TestHandler
 
                     m.evalLoop()
 
                     expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
-                    expect(m.stack.data).to(equal(stack.data + [expected]), description: detail)
+                    expect(m.stack.data).to(equal(stack + [expected]), description: detail)
                     expect(m.stack.length).to(equal(m.stack.limit), description: detail)
                     expect(m.gas.remaining).to(equal(8), description: detail)
                     expect(m.pc).to(equal(1), description: detail)
