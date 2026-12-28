@@ -60,7 +60,9 @@ public protocol Backend {
     /// [EIP-4844]: Shard Blob Transactions
     /// [EIP-7516]: BLOBBASEFEE instruction
     func blobGasPrice() -> U128
-    /// Get `blob_hash` from `blob_versioned_hashes` by index
+    /// Get `blob_hash` from `blob_versioned_hashes` by index, or nil for an index outside the list.
+    /// The contract chooses the index, so any value up to `UInt.max` can arrive. Compare it with the number of hashes
+    /// before converting it to `Int`: the conversion traps above `Int.max`.
     /// [EIP-4844]: BLOBHASH - https://eips.ethereum.org/EIPS/eip-4844#opcode-to-get-versioned-hashes
     func getBlobHash(index: UInt) -> U256?
 }

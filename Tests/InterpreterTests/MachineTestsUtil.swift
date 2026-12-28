@@ -212,8 +212,8 @@ enum TestMachine {
     }
 
     /// Creates a machine from an opcode sequence and optional call data.
-    /// Tests can select a fork and memory limit explicitly. The defaults are Prague and `Int.max` bytes.
-    static func machine(data: [UInt8] = [], opcodes code: [Opcode], gasLimit: UInt64, memoryLimit: Int = .max, hardFork: HardFork = .Prague) -> Machine {
+    /// Tests can select a fork and memory limit explicitly. By default they use Prague and leave memory unlimited.
+    static func machine(data: [UInt8] = [], opcodes code: [Opcode], gasLimit: UInt64, memoryLimit: UInt = .max, hardFork: HardFork = .Prague) -> Machine {
         Machine(data: data, code: code.map(\.rawValue), gasLimit: gasLimit, memoryLimit: memoryLimit, context: defaultContext(), handler: TestHandler(), hardFork: hardFork)
     }
 

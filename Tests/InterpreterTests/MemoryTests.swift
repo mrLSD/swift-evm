@@ -27,7 +27,7 @@ final class InterpreterMemorySpec: QuickSpec {
         describe("Interpreter Memory") {
             context("rounded capacity limits") {
                 it("accepts only whole-word capacities within the limit") {
-                    for limit in [0, 1, 31, 32, 33, 63, 64, 65] {
+                    for limit: UInt in [0, 1, 31, 32, 33, 63, 64, 65] {
                         for end in [0, 1, 31, 32, 33, 63, 64, 65, 96] {
                             let memory = Memory(limit: limit)
                             let capacity = (end + 31) / 32 * 32
@@ -35,6 +35,22 @@ final class InterpreterMemorySpec: QuickSpec {
                             expect(memory.resize(end: end)).to(equal(fits), description: "limit=\(limit), end=\(end)")
                             expect(memory.effectiveLength).to(equal(fits ? capacity : 0))
                         }
+                    }
+                }
+
+                it("keeps a limit up to Int.max and treats a larger one as unlimited") {
+                    let largest = UInt(Int.max)
+                    let cases: [(requested: UInt, stored: Int)] = [
+                        (largest - 1, Int.max - 1), (largest, Int.max), (largest + 1, Int.max), (.max, Int.max),
+                    ]
+                    for (requested, stored) in cases {
+                        let memory = Memory(limit: requested)
+                        expect(memory.limit).to(equal(stored), description: "requested \(requested)")
+                        // The largest multiple of 32 that fits in Int.
+                        expect(memory.capacityLimit).to(equal(Int.max - 31), description: "requested \(requested)")
+                        // A limit that wrapped to a negative value would reject any growth.
+                        expect(memory.resize(end: 33)).to(beTrue(), description: "requested \(requested)")
+                        expect(memory.effectiveLength).to(equal(64), description: "requested \(requested)")
                     }
                 }
 
@@ -148,7 +164,7 @@ final class InterpreterMemorySpec: QuickSpec {
                 it("stores and loads unaligned words without touching neighboring bytes") {
                     let word = U256(from: [0x18191A1B1C1D1E1F, 0x1011121314151617, 0x08090A0B0C0D0E0F, 0x0001020304050607])
                     for offset in [0, 1, 7, 8, 31, 32, 33] {
-                        let memory = Memory(limit: (offset + 64) / 32 * 32)
+                        let memory = Memory(limit: UInt((offset + 64) / 32 * 32))
                         expect(memory.set(offset: 0, value: [UInt8](repeating: 0xEE, count: offset + 33), size: offset + 33)).to(beSuccess())
                         expect(memory.set(offset: offset, word: word)).to(beSuccess())
                         expect(memory.get(offset: 0, size: offset + 33)).to(equal([UInt8](repeating: 0xEE, count: offset) + Array(0 ..< 32) + [0xEE]))

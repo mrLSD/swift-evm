@@ -17,8 +17,8 @@ public final class Executor {
         state.metadata.hardFork
     }
 
-    /// Memory limit of every machine created by this executor.
-    let memoryLimit: Int
+    /// Memory limit in bytes of every machine created by this executor.
+    let memoryLimit: UInt
 
     /// Identifies the operation that opened a runtime frame so the caller can handle its result on exit.
     enum RuntimeKind: Equatable {
@@ -38,7 +38,8 @@ public final class Executor {
     ///   - state: The transaction state whose metadata selects the execution rules.
     ///   - gasLimit: Transaction gas limit before intrinsic gas is charged.
     ///   - memoryLimit: The maximum memory size in bytes for each machine created by this executor.
-    init(state: MemoryState, gasLimit: UInt64, memoryLimit: Int = Int.max) {
+    ///     The default sets no explicit limit.
+    init(state: MemoryState, gasLimit: UInt64, memoryLimit: UInt = .max) {
         self.state = state
         self.gasometer = Gas(limit: gasLimit)
         self.memoryLimit = memoryLimit
@@ -130,7 +131,7 @@ public final class Executor {
             return
         }
 
-        var refundedAccounts = 0
+        var refundedAccounts: UInt64 = 0
         var warmAuthority: [H160] = []
         warmAuthority.reserveCapacity(authorizationList.count)
         for authorization in authorizationList {

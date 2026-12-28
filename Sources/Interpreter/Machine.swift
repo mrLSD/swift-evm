@@ -401,12 +401,12 @@ public final class Machine {
     ///   - data: Call data (input) available to the program during execution.
     ///   - code: EVM bytecode to execute.
     ///   - gasLimit: Maximum amount of gas available for this execution.
-    ///   - memoryLimit: Maximum number of bytes this frame's memory may grow to.
+    ///   - memoryLimit: Maximum number of bytes this frame's memory may grow to. `UInt.max` sets no explicit limit.
     ///   - context: Execution context, such as caller/target addresses and call value.
     ///   - handler: Provides host data, tracks address and storage slot warmth, and runs the pre-execution hook.
     ///   - hardFork: Hard fork ruleset that gates opcode semantics and feature availability.
     convenience init(
-        data: [UInt8], code: [UInt8], gasLimit: UInt64, memoryLimit: Int,
+        data: [UInt8], code: [UInt8], gasLimit: UInt64, memoryLimit: UInt,
         context: Context, handler: InterpreterHandler, hardFork: HardFork
     ) {
         self.init(
