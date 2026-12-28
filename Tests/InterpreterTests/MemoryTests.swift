@@ -358,6 +358,19 @@ final class InterpreterMemorySpec: QuickSpec {
             }
 
             context("Get memory method") {
+                it("rejects negative offsets and sizes before allocating or reading") {
+                    let memory = Memory(limit: 32)
+                    expect(memory.resize(end: 32)).to(beTrue())
+                    for size in [0, 1] {
+                        expect(captureStandardError {
+                            expect { _ = memory.get(offset: -1, size: size) }.to(throwAssertion())
+                        }).to(contain("Memory offsets must be nonnegative."))
+                    }
+                    expect(captureStandardError {
+                        expect { _ = memory.get(offset: 0, size: -1) }.to(throwAssertion())
+                    }).to(contain("Memory size must be nonnegative."))
+                }
+
                 it("zero-fills reads crossing the allocated boundary") {
                     let memory = Memory(limit: 100)
                     expect(memory.set(offset: 30, value: [7, 8], size: 2)).to(beSuccess())
@@ -436,6 +449,22 @@ final class InterpreterMemorySpec: QuickSpec {
             }
 
             context("Copy memory method") {
+                it("rejects negative offsets and sizes even for an empty or identical range") {
+                    let memory = Memory(limit: 32)
+                    expect(memory.resize(end: 32)).to(beTrue())
+                    for (src, dst, size) in [(-1, 0, 1), (0, -1, 1), (-1, 0, 0), (0, -1, 0), (-1, -1, 1)] {
+                        expect(captureStandardError {
+                            expect { _ = memory.copy(srcOffset: src, dstOffset: dst, size: size) }.to(throwAssertion())
+                        }).to(contain("Memory offsets must be nonnegative."), description: "src \(src), dst \(dst), size \(size)")
+                    }
+
+                    for dst in [0, 1] {
+                        expect(captureStandardError {
+                            expect { _ = memory.copy(srcOffset: 0, dstOffset: dst, size: -1) }.to(throwAssertion())
+                        }).to(contain("Memory size must be nonnegative."))
+                    }
+                }
+
                 it("zero size") {
                     let memory = Memory(limit: .max)
                     let res1 = memory.resize(offset: 0, size: 3)

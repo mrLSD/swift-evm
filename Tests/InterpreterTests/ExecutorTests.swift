@@ -805,7 +805,7 @@ final class ExecutorSpec: QuickSpec {
                     }
                 }
 
-                it("discards the unspent remainder after an out-of-gas memory expansion") {
+                it("discards both unused gas and the child refund when memory expansion runs out of gas") {
                     for fork in HardFork.allCases {
                         let detail = "fork \(fork)"
                         let backend = MockBackend()
@@ -817,13 +817,18 @@ final class ExecutorSpec: QuickSpec {
                             continue
                         }
                         let machine = frame.inner.machine
+                        // An existing refund cannot pay for memory or survive an exceptional halt.
+                        machine.gas.recordRefund(refund: 25)
                         machine.evalLoop()
                         // Three base charges leave 2, one short of the cost of the first word.
                         expect(machine.machineStatus).to(equal(.Exit(.Error(.OutOfGas))), description: detail)
+                        expect(machine.stack.data).to(equal([U256(from: 1), .ZERO]), description: detail)
                         expect(machine.memory.effectiveLength).to(equal(0), description: detail)
                         expect(machine.gas.remaining).to(equal(2), description: detail)
+                        expect(machine.gas.refunded).to(equal(25), description: detail)
                         executor.exitSubstateForCall(reason: .Error(.OutOfGas), gas: machine.gas, parentGas: &executor.gasometer)
                         expect(executor.gasometer.remaining).to(equal(12), description: detail)
+                        expect(executor.gasometer.refunded).to(equal(0), description: detail)
                         expect(executor.gasometer.memoryGas.numWords).to(equal(0), description: detail)
                         expect(executor.gasometer.floorGas).to(equal(floor), description: detail)
                         expect(executor.usedGas()).to(equal(21011), description: detail)
@@ -1150,6 +1155,7 @@ final class ExecutorSpec: QuickSpec {
                 it("reserves up to the requested gas and opens a frame even with a zero budget") {
                     let budgets: [(available: UInt64, requested: UInt64, parent: UInt64, child: UInt64)] = [
                         (100, 40, 60, 40),
+                        (40, 50, 0, 40),
                         (100, 0, 100, 0),
                         (100, .max, 0, 100),
                         (0, 100, 0, 0),
@@ -1162,6 +1168,7 @@ final class ExecutorSpec: QuickSpec {
                             backend.codes[address] = [0xfe]
 
                             let executor = makeExecutor(fork, backend: backend, remainingGas: budget.available)
+                            let before = executor.gasometer
                             let state = executor.state
                             guard case let .Trap(frame) = call(executor, to: address, value: 4, gas: budget.requested) else {
                                 fail("Expected a call frame with gas \(budget.child) on \(fork)")
@@ -1169,12 +1176,72 @@ final class ExecutorSpec: QuickSpec {
                             }
 
                             expect(executor.gasometer.remaining).to(equal(budget.parent))
-                            expect(frame.inner.machine.gas.remaining).to(equal(budget.child))
+                            expect(frame.inner.machine.gas).to(equal(Gas(limit: budget.child)))
                             expect(state.accounts[caller]?.basic.balance).to(equal(U256(from: 6)))
                             expect(state.accounts[address]?.basic.balance).to(equal(U256(from: 7)))
 
                             executor.exitSubstateForCall(reason: .Revert, gas: frame.inner.machine.gas, parentGas: &executor.gasometer)
-                            expect(executor.gasometer.remaining).to(equal(budget.available))
+                            expect(executor.gasometer).to(equal(before))
+                        }
+                    }
+                }
+
+                it("commits copied LOG0 data only on success and settles gas by exit reason") {
+                    let beforeCancun = HardFork.allCases.prefix(while: { $0 != .Cancun })
+                    let fromCancun = HardFork.allCases.drop(while: { $0 != .Cancun })
+                    expect(beforeCancun.last).to(equal(.Shanghai))
+                    expect(fromCancun.first).to(equal(.Cancun))
+
+                    // Leave one word below the operands. Copy [0xAB, 0] across the word boundary
+                    // with overlapping ranges, then read the destination into a log.
+                    let push = Opcode.PUSH1.rawValue
+                    let code: [UInt8] = [
+                        push, 0x7F,
+                        push, 0xAB, push, 31, Opcode.MSTORE8.rawValue,
+                        push, 2, push, 31, push, 32, Opcode.MCOPY.rawValue,
+                        push, 2, push, 32, Opcode.LOG0.rawValue,
+                    ]
+                    let log = Log(address: address, topics: [], data: [0xAB, 0])
+                    // The caller keeps 50 of 500 gas. Reaching MCOPY costs 24. Copy and expansion
+                    // cost 9 more, then two pushes and LOG0 cost 397. REVERT needs two more pushes.
+                    let cases: [(ArraySlice<HardFork>, [UInt8], Machine.ExitReason, UInt64, UInt64, [UInt64])] = [
+                        (beforeCancun, [], .Error(.HardForkNotActive), 426, 50, [0x7F, 2, 31, 32]),
+                        (fromCancun, [Opcode.STOP.rawValue], .Success(.Stop), 20, 70, [0x7F]),
+                        (fromCancun, [push, 0, push, 0, Opcode.REVERT.rawValue], .Revert, 14, 64, [0x7F]),
+                        (fromCancun, [Opcode.MSTORE8.rawValue], .Error(.StackUnderflow), 20, 50, [0x7F]),
+                        (fromCancun, [push, 2, push, 32, Opcode.LOG0.rawValue], .Error(.OutOfGas), 14, 50, [0x7F, 2, 32]),
+                    ]
+                    for (forks, tail, expected, childLeft, parentLeft, stack) in cases {
+                        for fork in forks {
+                            let detail = "fork \(fork), exit \(expected)"
+                            let backend = MockBackend()
+                            backend.codes[address] = code + tail
+                            let executor = makeExecutor(fork, backend: backend, remainingGas: 500)
+                            guard case let .Trap(frame) = call(executor, to: address, value: 0, gas: 450) else {
+                                fail("Expected a call frame on \(detail)")
+                                continue
+                            }
+                            let machine = frame.inner.machine
+                            expect(machine.gas).to(equal(Gas(limit: 450)), description: detail)
+                            machine.evalLoop()
+
+                            guard case let .Exit(reason) = machine.machineStatus else {
+                                fail("Expected a terminal exit on \(detail)")
+                                continue
+                            }
+                            let inactive = expected == .Error(.HardForkNotActive)
+                            expect(reason).to(equal(expected), description: detail)
+                            expect(machine.stack.data).to(equal(stack.map { U256(from: $0) }), description: detail)
+                            expect(machine.gas.remaining).to(equal(childLeft), description: detail)
+                            expect(executor.state.logs).to(equal(inactive ? [] : [log]), description: detail)
+                            expect(executor.gasometer.remaining).to(equal(50), description: detail)
+
+                            executor.exitSubstateForCall(reason: reason, gas: machine.gas, parentGas: &executor.gasometer)
+
+                            expect(executor.state.parent).to(beNil(), description: detail)
+                            expect(executor.state.logs).to(equal(expected == .Success(.Stop) ? [log] : []), description: detail)
+                            expect(executor.gasometer.remaining).to(equal(parentLeft), description: detail)
+                            expect(executor.gasometer.refunded).to(equal(19), description: detail)
                         }
                     }
                 }

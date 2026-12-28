@@ -1264,6 +1264,40 @@ final class InterpreterGasSpec: QuickSpec {
             }
 
             context("returnGas(remaining:)") {
+                it("returns the unused part of a UInt64.max budget across the first quadratic MLOAD charge") {
+                    // A 32-byte read at 672 fits in 22 words. Moving it one byte further
+                    // requires word 23, the first to incur quadratic gas. PUSH2 and MLOAD cost 6.
+                    let cases: [(code: [UInt8], words: Int, expansion: UInt64, spent: UInt64)] = [
+                        ([Opcode.STOP.rawValue], 0, 0, 0),
+                        ([Opcode.PUSH2.rawValue, 0x02, 0xA0, Opcode.MLOAD.rawValue], 22, 66, 72),
+                        ([Opcode.PUSH2.rawValue, 0x02, 0xA1, Opcode.MLOAD.rawValue], 23, 70, 76),
+                    ]
+                    for fork in HardFork.allCases {
+                        for item in cases {
+                            let detail = "fork \(fork), words \(item.words)"
+                            var gas = Gas(limit: .max)
+                            let reserved = gas.calcGasLimitAndRecord(targetGas: .max)
+                            expect(reserved).to(equal(UInt64.max), description: detail)
+                            expect(gas.remaining).to(equal(0), description: detail)
+
+                            let machine = TestMachine.machine(rawCode: item.code, gasLimit: reserved, hardFork: fork)
+                            machine.evalLoop()
+
+                            expect(machine.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                            let stack: [U256] = item.words == 0 ? [] : [.ZERO]
+                            expect(machine.stack.data).to(equal(stack), description: detail)
+                            expect(machine.gas.memoryGas).to(equal(MemoryGas(numWords: item.words, gasCost: item.expansion)), description: detail)
+                            expect(machine.gas.remaining).to(equal(UInt64.max - item.spent), description: detail)
+
+                            gas.returnGas(remaining: machine.gas.remaining)
+
+                            expect(gas.remaining).to(equal(UInt64.max - item.spent), description: detail)
+                            expect(gas.spent).to(equal(item.spent), description: detail)
+                            expect(gas.memoryGas).to(equal(MemoryGas()), description: detail)
+                        }
+                    }
+                }
+
                 it("returns zero, part or all of a reservation, including at the UInt64 limit") {
                     for returned: UInt64 in [0, 1, 999, 1000] {
                         var gas = Gas(limit: .max)

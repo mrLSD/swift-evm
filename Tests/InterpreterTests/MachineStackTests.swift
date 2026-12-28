@@ -477,6 +477,9 @@ final class InterpreterMachineStackSpec: QuickSpec {
 
                     stack.consume(count: 3)
                     expect(stack.length).to(equal(1))
+                    #if TRACING && TRACE_STACK_INOUT
+                        expect(stack.traceStackOut).to(equal([U256(from: 40), U256(from: 30), U256(from: 20)]))
+                    #endif
 
                     let top = stack.peek(indexFromTop: 0)
                     expect(top).to(beSuccess { value in
@@ -500,16 +503,16 @@ final class InterpreterMachineStackSpec: QuickSpec {
                 }
             }
 
-            context("consume assertion safety") {
-                it("should trigger assertion when count is negative") {
+            context("consume preconditions") {
+                it("rejects a negative count") {
                     var stack = Stack(limit: 3)
                     _ = stack.push(value: U256(from: 10))
                     expect(captureStandardError {
                         expect { stack.consume(count: -1) }.to(throwAssertion())
-                    }).to(contain("Stack underflow"))
+                    }).to(contain("Stack consumption count must be nonnegative."))
                 }
 
-                it("should trigger assertion when count exceeds stack length") {
+                it("rejects a count greater than the stack depth") {
                     var stack = Stack(limit: 3)
                     _ = stack.push(value: U256(from: 10))
                     expect(stack.length).to(equal(1))
@@ -518,7 +521,7 @@ final class InterpreterMachineStackSpec: QuickSpec {
                     }).to(contain("Stack underflow"))
                 }
 
-                it("should trigger assertion when count is positive on an empty stack") {
+                it("rejects a positive count on an empty stack") {
                     var stack = Stack(limit: 3)
                     expect(stack.length).to(equal(0))
                     expect(captureStandardError {

@@ -140,6 +140,8 @@ public class Memory {
     ///            with any missing bytes filled with zeros.
     /// - Note: The copy operation is safely bounded by the Memory's effective length.
     func get(offset: Int, size: Int) -> [UInt8] {
+        precondition(offset >= 0, "Memory offsets must be nonnegative.")
+        precondition(size >= 0, "Memory size must be nonnegative.")
         var result = [UInt8](repeating: 0, count: size)
         guard size > 0 && offset < self.effectiveLength else {
             return result
@@ -260,6 +262,8 @@ public class Memory {
     ///         while ensuring safety through explicit bounds and overflow checks.
     @inline(__always)
     func copy(srcOffset: Int, dstOffset: Int, size: Int) -> Result<Void, Machine.ExitReason> {
+        precondition(srcOffset >= 0 && dstOffset >= 0, "Memory offsets must be nonnegative.")
+        precondition(size >= 0, "Memory size must be nonnegative.")
         if size == 0 || srcOffset == dstOffset {
             return .success(())
         }
