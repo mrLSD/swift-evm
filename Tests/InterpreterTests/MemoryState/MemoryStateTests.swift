@@ -11,6 +11,8 @@ final class MockBackend: Backend {
     var existsRequests: [H160] = []
     var basicRequests: [H160] = []
     var coinbaseRequests = 0
+    var difficultyRequests = 0
+    var randomnessRequests = 0
     var codes: [H160: [UInt8]] = [:]
     var codeHashes: [H160: H256] = [:]
     var codeRequests: [H160] = []
@@ -59,11 +61,13 @@ final class MockBackend: Backend {
     }
 
     func blockDifficulty() -> U256 {
-        U256(from: 999)
+        difficultyRequests += 1
+        return U256(from: 999)
     }
 
     func blockRandomness() -> H256? {
-        randomness
+        randomnessRequests += 1
+        return randomness
     }
 
     func blockGasLimit() -> U256 {

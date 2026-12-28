@@ -72,7 +72,8 @@ public protocol InterpreterHandler {
     func blockNumber() -> U256
     /// Get the block difficulty used before Paris.
     func blockDifficulty() -> U256
-    /// Get the block's PREVRANDAO in big-endian order; must be non-nil from Paris onward.
+    /// Returns the block's PREVRANDAO in big-endian order. From Paris onward, `nil` is a
+    /// host failure (`Machine.ExitFatal.MissingBlockRandomness`). Earlier forks read difficulty.
     func blockRandomness() -> H256?
     /// Get the gas limit of the current block.
     func blockGasLimit() -> U256
