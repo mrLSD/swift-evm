@@ -1204,7 +1204,10 @@ final class ExecutorSpec: QuickSpec {
                     let log = Log(address: address, topics: [], data: [0xAB, 0])
                     // The caller keeps 50 of 500 gas. Reaching MCOPY costs 24. Copy and expansion
                     // cost 9 more, then two pushes and LOG0 cost 397. REVERT needs two more pushes.
-                    let cases: [(ArraySlice<HardFork>, [UInt8], Machine.ExitReason, UInt64, UInt64, [UInt64])] = [
+                    let cases: [(
+                        forks: ArraySlice<HardFork>, tail: [UInt8], expected: Machine.ExitReason,
+                        childLeft: UInt64, parentLeft: UInt64, stack: [UInt64]
+                    )] = [
                         (beforeCancun, [], .Error(.HardForkNotActive), 426, 50, [0x7F, 2, 31, 32]),
                         (fromCancun, [Opcode.STOP.rawValue], .Success(.Stop), 20, 70, [0x7F]),
                         (fromCancun, [push, 0, push, 0, Opcode.REVERT.rawValue], .Revert, 14, 64, [0x7F]),
