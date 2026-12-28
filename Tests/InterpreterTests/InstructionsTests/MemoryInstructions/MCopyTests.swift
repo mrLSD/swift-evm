@@ -23,7 +23,7 @@ final class MCopySpec: QuickSpec {
                                 let words = (end + 31) / 32
                                 let memoryCost = 3 * words + words * words / 512
                                 let copyCost = 3 + 3 * ((size + 31) / 32)
-                                let m = TestMachine.machine(opcodes: [.MCOPY], gasLimit: UInt64(memoryCost + copyCost), memoryLimit: words * 32, hardFork: fork)
+                                let m = TestMachine.machine(opcodes: [.MCOPY], gasLimit: UInt64(memoryCost + copyCost), memoryLimit: UInt(words * 32), hardFork: fork)
                                 expect(m.resizeMemoryAndRecordGas(offset: 0, size: 32)).to(beTrue())
                                 let initial = (1 ... 32).map { UInt8($0) }
                                 expect(m.memory.set(offset: 0, value: initial, size: 32)).to(beSuccess())
@@ -199,7 +199,7 @@ final class MCopySpec: QuickSpec {
 
             it("enforces the rounded memory limit for both ranges, including an identical range") {
                 for (source, destination): (UInt64, UInt64) in [(32, 0), (0, 32), (32, 32)] {
-                    for limit in [32, 63] {
+                    for limit: UInt in [32, 63] {
                         let m = TestMachine.machine(opcodes: [.MCOPY], gasLimit: 12, memoryLimit: limit)
                         Self.pushArguments(m, size: U256(from: 1), source: U256(from: source), destination: U256(from: destination))
                         let original = m.stack.data

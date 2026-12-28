@@ -29,7 +29,7 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                         for destination in [0, 1, 31, 32] {
                             let words = (destination + size + 31) / 32
                             let cost = 3 + 3 * ((size + 31) / 32) + 3 * words + words * words / 512
-                            let m = TestMachine.machine(opcodes: [.RETURNDATACOPY], gasLimit: UInt64(cost), memoryLimit: words * 32, hardFork: fork)
+                            let m = TestMachine.machine(opcodes: [.RETURNDATACOPY], gasLimit: UInt64(cost), memoryLimit: UInt(words * 32), hardFork: fork)
                             m.returnData = Machine.ReturnData(buffer: buffer, length: 2, offset: 90)
                             expect(m.stack.push(value: U256(from: 99))).to(beSuccess())
                             Self.pushArguments(m, size: U256(from: UInt64(size)), dataOffset: U256(from: 3), memoryOffset: U256(from: UInt64(destination)))
@@ -273,7 +273,7 @@ final class InstructionReturnDataCopySpec: QuickSpec {
                 expect(forks.first).to(equal(.Byzantium))
                 // Both nonempty copies cost 6 for the copy and 3 for the first word.
                 // At source zero only the second byte is out of bounds.
-                let cases: [(source: U256, size: UInt64, budget: UInt64, limit: Int, remaining: UInt64)] = [
+                let cases: [(source: U256, size: UInt64, budget: UInt64, limit: UInt, remaining: UInt64)] = [
                     (.MAX, 0, 2, 0, 2), (.MAX, 1, 5, 32, 5), (.MAX, 1, 8, 32, 2), (.MAX, 1, 12, 31, 3),
                     (.ZERO, 2, 5, 32, 5), (.ZERO, 2, 8, 32, 2), (.ZERO, 2, 12, 31, 3),
                 ]

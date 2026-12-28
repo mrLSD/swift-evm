@@ -52,9 +52,10 @@ public struct Gas: Equatable, Sendable {
     /// Each such entry refunds the difference between the upfront charge and the authorization's base cost.
     /// This adds to the transaction refund counter without changing the gas available for execution.
     /// The credit fits in `Int64`: each entry refunds at most half its upfront charge against the `UInt64` gas limit.
-    mutating func recordAuthorityRefund(refundedAccounts: Int) {
+    /// A count whose credit does not fit traps instead of turning into a negative refund.
+    mutating func recordAuthorityRefund(refundedAccounts: UInt64) {
         let refundPerAccount = GasConstant.GAS_PER_EMPTY_ACCOUNT_COST - GasConstant.GAS_PER_AUTH_BASE_COST
-        recordRefund(refund: Int64(refundedAccounts) * Int64(refundPerAccount))
+        recordRefund(refund: Int64(refundedAccounts * refundPerAccount))
     }
 
     /// A frame can reverse a storage refund earned by its parent, so the delta is signed.
@@ -460,16 +461,14 @@ enum GasCost {
 
     /// Calculates the gas cost for a "very low" and copy operation on a memory segment of a given size.
     ///
-    /// The function first computes the cost per word by multiplying the number of memory words (derived from the given size)
-    /// by a multiplier that is clamped from `COPY`.
-    /// It then adds the constant base cost `VERYLOW` to the computed cost per copy.
+    /// The function first computes the copy cost by multiplying the number of memory words (derived from the given size)
+    /// by `COPY`. It then adds the constant base cost `VERYLOW` to the computed copy cost.
     ///
     /// - Parameter size: The size of the memory segment to be copied.
     /// - Returns: The computed gas cost as a `UInt64`
     static func veryLowCopy(size: Int) -> UInt64 {
-        // Overflow impossible in that case
-        let costPerCopy = self.costPerWord(size: size, multiple: Int(clamping: GasConstant.COPY))!
-        return GasConstant.VERYLOW + costPerCopy
+        // Overflow is impossible: the copy cost of any `Int` size is below 2^60.
+        GasConstant.VERYLOW + self.costPerWord(size: size, multiple: GasConstant.COPY)
     }
 
     /// Calculates SLOAD pricing, including EIP-150, EIP-1884 and EIP-2929.
@@ -585,20 +584,22 @@ enum GasCost {
     ///   - size: The nonnegative number of bytes to copy.
     /// - Returns: The account access cost plus three gas per 32-byte word, rounded up.
     static func extCodeCopyCost(hardFork: HardFork, isCold: Bool, size: Int) -> UInt64 {
-        // For nonnegative Int sizes, the copy cost fits in Int and adding 2600 fits in UInt64.
-        let copyCost = self.costPerWord(size: size, multiple: Int(GasConstant.COPY))!
+        // Overflow is impossible: the copy cost of any `Int` size is below 2^60, and account access adds at most 2600.
+        let copyCost = self.costPerWord(size: size, multiple: GasConstant.COPY)
         return self.extCodeAccessCost(hardFork: hardFork, isCold: isCold) + copyCost
     }
 
-    /// Calculates the cost per word by multiplying the number of memory words for a given size by a specified multiplier.
+    /// Calculates the cost of all words by multiplying the number of memory words for a given size by the cost of one word.
+    ///
+    /// An `Int` size covers at most 2^58 words, so the product fits for any multiplier below 64. Opcodes charge 3 or 6
+    /// gas per word. A larger product traps instead of wrapping into a smaller charge.
     ///
     /// - Parameters:
-    ///   - size: The memory size for which the number of words is determined.
-    ///   - multiple: The multiplier used to calculate the cost per word.
-    /// - Returns: The calculated cost per word as a `UInt`, or `nil` if an arithmetic overflow occurs.
-    static func costPerWord(size: Int, multiple: Int) -> UInt64? {
-        let (numWords, overflow) = Memory.numWords(size).multipliedReportingOverflow(by: multiple)
-        return overflow ? nil : UInt64(numWords)
+    ///   - size: The nonnegative memory size in bytes. A partial word is charged as a whole one.
+    ///   - multiple: The gas charged for each word.
+    /// - Returns: The total gas cost of all words.
+    static func costPerWord(size: Int, multiple: UInt64) -> UInt64 {
+        UInt64(Memory.numWords(size)) * multiple
     }
 
     /// Calculates the gas cost for the EXP opcode based on the hard fork and exponent value.
@@ -651,9 +652,7 @@ enum GasCost {
 
     /// `KECCAK256` opcode cost calculation.
     static func keccak256Cost(size: Int) -> UInt64 {
-        // Overflow impossible in that case
-        let costPerWord = self.costPerWord(size: size, multiple: Int(clamping: GasConstant.KECCAK256WORD))!
-
-        return GasConstant.KECCAK256 + costPerWord
+        // Overflow is impossible: the word cost of any `Int` size is below 2^61.
+        GasConstant.KECCAK256 + self.costPerWord(size: size, multiple: GasConstant.KECCAK256WORD)
     }
 }

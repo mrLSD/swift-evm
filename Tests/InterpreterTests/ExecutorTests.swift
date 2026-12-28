@@ -805,6 +805,50 @@ final class ExecutorSpec: QuickSpec {
                     }
                 }
 
+                it("preserves unsigned memory limits through call preparation and bounds the machine's capacity") {
+                    let largest = UInt(Int.max)
+                    let cases: [(requested: UInt, stored: Int, capacity: Int)] = [
+                        (63, 63, 32),
+                        (64, 64, 64),
+                        (largest - 32, Int.max - 32, Int.max - 63),
+                        (largest, Int.max, Int.max - 31),
+                        (largest + 1, Int.max, Int.max - 31),
+                        (.max, Int.max, Int.max - 31),
+                    ]
+                    for fork in HardFork.allCases {
+                        for item in cases {
+                            let detail = "fork \(fork), memory limit \(item.requested)"
+                            let backend = MockBackend()
+                            // MLOAD at offset 1 spans two words. PUSH1 and MLOAD cost 3 each, expansion costs 6.
+                            backend.codes[address] = [Opcode.PUSH1.rawValue, 1, Opcode.MLOAD.rawValue, Opcode.STOP.rawValue]
+                            let state = MemoryState(backend: backend, hardFork: fork)
+                            let executor = Executor(state: state, gasLimit: 12, memoryLimit: item.requested)
+                            guard case let .Trap(frame) = call(executor, to: address, value: 0, gas: 12, data: []) else {
+                                fail("Expected a prepared frame for \(detail)")
+                                continue
+                            }
+                            let machine = frame.inner.machine
+                            expect(executor.memoryLimit).to(equal(item.requested), description: detail)
+                            expect(machine.memory.limit).to(equal(item.stored), description: detail)
+                            expect(machine.memory.capacityLimit).to(equal(item.capacity), description: detail)
+                            expect(machine.memory.effectiveLength).to(equal(0), description: detail)
+
+                            machine.evalLoop()
+
+                            guard case let .Exit(reason) = machine.machineStatus else {
+                                fail("Expected a terminal exit for \(detail)")
+                                continue
+                            }
+                            let fits = item.capacity >= 64
+                            expect(reason).to(equal(fits ? .Success(.Stop) : .Error(.OutOfGas)), description: detail)
+                            expect(machine.memory.effectiveLength).to(equal(fits ? 64 : 0), description: detail)
+                            expect(machine.stack.data).to(equal(fits ? [.ZERO] : [U256(from: 1)]), description: detail)
+                            expect(machine.gas.remaining).to(equal(0), description: detail)
+                            executor.exitSubstateForCall(reason: reason, gas: machine.gas, parentGas: &executor.gasometer)
+                        }
+                    }
+                }
+
                 it("discards both unused gas and the child refund when memory expansion runs out of gas") {
                     for fork in HardFork.allCases {
                         let detail = "fork \(fork)"
@@ -2937,7 +2981,7 @@ final class ExecutorSpec: QuickSpec {
                 }
 
                 it("stores an explicit memory limit, including the maximum") {
-                    for limit in [0, 1 << 20, Int.max] {
+                    for limit: UInt in [0, 1 << 20, .max] {
                         let state = MemoryState(backend: MockBackend(), hardFork: .Frontier)
                         let executor = Executor(state: state, gasLimit: 0, memoryLimit: limit)
 
@@ -2945,12 +2989,12 @@ final class ExecutorSpec: QuickSpec {
                     }
                 }
 
-                it("defaults the memory limit to Int.max in every hard fork") {
+                it("leaves memory unlimited by default in every hard fork") {
                     for fork in HardFork.allCases {
                         let state = MemoryState(backend: MockBackend(), hardFork: fork)
                         let executor = Executor(state: state, gasLimit: 0)
 
-                        expect(executor.memoryLimit).to(equal(Int.max), description: "fork \(fork)")
+                        expect(executor.memoryLimit).to(equal(UInt.max), description: "fork \(fork)")
                     }
                 }
 
