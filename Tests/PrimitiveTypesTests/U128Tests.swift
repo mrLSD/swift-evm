@@ -40,12 +40,58 @@ final class U128Spec: QuickSpec {
                     }
                 }
 
-                context("wrong String for conversion") {
+                context("String validation") {
+                    it("rejects signs, whitespace and non-ASCII hex digits") {
+                        let cases: [(hex: String, invalid: String)] = [
+                            ("+1", "+1"), ("-1", "-1"), ("-0", "-0"), ("00+a", "+a"), ("0+ab", "0+"), ("0x+1", "+1"), ("0X+F", "+F"),
+                            (" 1", " 1"), ("1 ", "1 "), ("\t1", "\t1"), ("1\n", "1\n"), ("Ａ1", "Ａ1"), ("é0", "é0"),
+                            ("\u{0301}", "0\u{0301}"), ("\u{200D}", "0\u{200D}"), ("\u{FE0F}", "0\u{FE0F}"),
+                            ("\u{0301}\u{0308}", "0\u{0301}\u{0308}"), ("\u{0301}ab", "0\u{0301}a")
+                        ]
+                        for (hex, invalid) in cases {
+                            expect(U128.fromString(hex: hex)).to(beFailure { error in
+                                expect(error).to(equal(.InvalidHexCharacter(invalid)))
+                            }, description: "hex \(hex)")
+                        }
+                    }
+
+                    it("preserves empty, prefixed, odd-length and mixed-case hex") {
+                        for hex in ["", "0x", "0X", "0", "00"] {
+                            expect(U128.fromString(hex: hex)).to(beSuccess(U128.ZERO), description: "hex \(hex)")
+                        }
+
+                        for hex in ["aBc", "0xaBc", "0XaBc", "0AbC"] {
+                            expect(U128.fromString(hex: hex)).to(beSuccess(U128(from: 0xabc)), description: "hex \(hex)")
+                        }
+                    }
+
                     it("too big String") {
                         let res = U128.fromString(hex: String(repeating: "A", count: 33))
                         expect(res).to(beFailure { error in
                             expect(error).to(matchError(HexStringError.InvalidStringLength))
                         })
+                    }
+                    it("checks the UTF-8 length after removing the prefix") {
+                        let digits = String(repeating: "0", count: 30)
+                        for (suffix, invalid) in [("é", "0é"), ("\r\n", "0\r\n")] {
+                            expect(U128.fromString(hex: "0x" + digits + suffix)).to(beFailure { error in
+                                expect(error).to(equal(.InvalidHexCharacter(invalid)))
+                            })
+                            expect(U128.fromString(hex: "0x" + digits + "0" + suffix)).to(beFailure { error in
+                                expect(error).to(equal(.InvalidStringLength))
+                            })
+                        }
+                    }
+                    it("recognizes a byte prefix even when a combining mark follows it") {
+                        for prefix in ["0x", "0X"] {
+                            let withinLimit = prefix + "\u{0301}" + String(repeating: "0", count: 30)
+                            expect(U128.fromString(hex: withinLimit)).to(beFailure { error in
+                                expect(error).to(equal(.InvalidHexCharacter("0\u{0301}0")))
+                            })
+                            expect(U128.fromString(hex: withinLimit + "0")).to(beFailure { error in
+                                expect(error).to(equal(.InvalidStringLength))
+                            })
+                        }
                     }
                     it("String length compared to `mod 2`") {
                         let res = U128.fromString(hex: String(repeating: "A", count: 1))
@@ -168,6 +214,47 @@ final class U128Spec: QuickSpec {
                     let val2 = U128(from: [0xffff, 0])
                     expect(0xffff).to(equal(val2.getInt))
                 }
+
+                it("saturatingInt") {
+                    let val = U128.fromLittleEndian(from: [
+                        0xf, 1, 2, 3, 0xc1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xac, 2,
+                    ])
+                    expect(val.saturatingInt).to(equal(Int.max))
+
+                    let val2 = U128(from: [0xffff, 0])
+                    expect(val2.saturatingInt).to(equal(0xffff))
+                }
+            }
+
+            context("addition carry propagation") {
+                it("wraps the addition operator across the full width") {
+                    expect(U128.MAX + U128(from: 1)).to(equal(U128.ZERO))
+                }
+
+                it("reports high-limb overflow without a low-limb carry") {
+                    let (sum, overflow) = U128(from: [0, .max]).overflowAdd(U128(from: [0, 1]))
+                    expect(sum).to(equal(U128.ZERO))
+                    expect(overflow).to(beTrue())
+                }
+
+                it("adds without a carry in either limb") {
+                    let (sum, overflow) = U128(from: [2, 3]).overflowAdd(U128(from: [4, 5]))
+                    expect(sum).to(equal(U128(from: [6, 8])))
+                    expect(overflow).to(beFalse())
+                }
+
+                it("propagates carry from l0 to h0") {
+                    let a = U128(from: [UInt64.max, 0])
+                    let b = U128(from: [1, 0])
+                    let (sum, overflow) = a.overflowAdd(b)
+                    expect(sum).to(equal(U128(from: [0, 1])))
+                    expect(overflow).to(beFalse())
+                }
+                it("reports overflow when h0 overflows") {
+                    let (sum, overflow) = U128.MAX.overflowAdd(U128(from: [1, 0]))
+                    expect(sum).to(equal(U128.ZERO))
+                    expect(overflow).to(beTrue())
+                }
             }
 
             describe("U128.divRem(divisor:)") {
@@ -221,7 +308,7 @@ final class U128Spec: QuickSpec {
                 }
 
                 context("when divisor has leading zeros in high word") {
-                    it("should correctly normalize and divide with shift=16") {
+                    it("normalizes a two-word divisor by 16 bits") {
                         let dividend = U128(from: [0x0000000000000000, 0x0000ffff00000000])
                         let divisor = U128(from: [0x0000000000000000, 0x0000ffff00000000])
 
@@ -244,35 +331,8 @@ final class U128Spec: QuickSpec {
                         expect(remainder).to(equal(dividend))
                     }
                 }
-                /*
-                 context("when division involves multiple qHat adjustments") {
-                     it("should correctly adjust qHat multiple times if necessary") {
-                         let dividend = U128(from: [0x0000000000000000, 0x8000000000000000])
-                         let divisor = U128(from: [0x0000000000000001, 0x0000000000000000])
-
-                         let (quotient, remainder) = dividend.divRem(divisor: divisor)
-
-                         // Expected quotient = 0x8000000000000000, remainder = 0
-                         expect(quotient).to(equal(U128(from: [0x8000000000000000, 0x0000000000000000])))
-                         expect(remainder).to(equal(U128.ZERO))
-                     }
-                 }
-
-                 context("when division results in borrow adjustment") {
-                     it("should correctly handle borrow during subtraction") {
-                         let dividend = U128(from: [0x8000000000000000, 0x0000000000000001])
-                         let divisor = U128(from: [0x8000000000000000, 0x0000000000000000])
-
-                         let (quotient, remainder) = dividend.divRem(divisor: divisor)
-
-                         // Expected quotient = 1, remainder = 0
-                         expect(quotient).to(equal(U128(from: [1, 0])))
-                         expect(remainder).to(equal(U128.ZERO))
-                     }
-                 }
-                 */
-                context("when dividend has leading zeros in high word") {
-                    it("should correctly normalize and divide with shift=32") {
+                context("when equal operands have a zero high word") {
+                    it("divides equal 48-bit operands through the word path") {
                         let dividend = U128(from: [0x0000ffff00000000, 0x0000000000000000])
                         let divisor = U128(from: [0x0000ffff00000000, 0x0000000000000000])
 
@@ -343,8 +403,8 @@ final class U128Spec: QuickSpec {
                     }
                 }
 
-                context("when divisor has leading zeros and requires normalization") {
-                    it("should correctly normalize and divide with shift=48") {
+                context("when equal operands fit in one word") {
+                    it("divides equal one-word operands") {
                         let dividend = U128(from: [0x00000000ffff0000, 0x0000000000000000])
                         let divisor = U128(from: [0x00000000ffff0000, 0x0000000000000000])
 
@@ -355,8 +415,8 @@ final class U128Spec: QuickSpec {
                     }
                 }
 
-                context("when high word of divisor is zero and requires additional shift") {
-                    it("should correctly normalize and divide with shift=64 + leading zeros in low word") {
+                context("when both operands are one") {
+                    it("returns one for one divided by one") {
                         let dividend = U128(from: [0x0000000000000001, 0x0000000000000000]) // 1
                         let divisor = U128(from: [0x0000000000000001, 0x0000000000000000]) // 1
 
@@ -381,8 +441,8 @@ final class U128Spec: QuickSpec {
                     }
                 }
 
-                context("when dividend and divisor require maximum shift") {
-                    it("should correctly normalize and divide with maximum shift") {
+                context("when a high-bit dividend is divided by one") {
+                    it("preserves the high-bit dividend") {
                         let dividend = U128(from: [0x0000000000000000, 0x8000000000000000]) // 2^127
                         let divisor = U128(from: [0x0000000000000001, 0x0000000000000000]) // 1
 
@@ -393,7 +453,7 @@ final class U128Spec: QuickSpec {
                     }
                 }
 
-                context("when dividend is multiple of divisor with high word") {
+                context("when both operands have a nonzero high word and division leaves a remainder") {
                     it("should correctly compute quotient and remainder") {
                         let dividend = U128(from: [0x0000000000000000, 0x0000000000000002])
                         let divisor = U128(from: [0x0000000000000001, 0x0000000000000001])
@@ -415,8 +475,8 @@ final class U128Spec: QuickSpec {
                     }
                 }
 
-                context("when dividend and divisor require partial normalization") {
-                    it("should correctly normalize and divide with shift=1") {
+                context("when the one-word divisor has its high bit set") {
+                    it("divides a two-word dividend by 2^63") {
                         let dividend = U128(from: [0x8000000000000000, 0x0000000000000001])
                         let divisor = U128(from: [0x8000000000000000, 0x0000000000000000])
                         let (quotient, remainder) = dividend.divRem(divisor: divisor)
@@ -427,7 +487,7 @@ final class U128Spec: QuickSpec {
                 }
 
                 context("when dividing") {
-                    it("should correctly normalize and divide with shift=1") {
+                    it("divides an even one-word dividend by two") {
                         let dividend = U128(from: 2) * U128(from: [0x0000001fc0000000, 0x0000000000000000])
                         let divisor = U128(from: 2)
                         let (quotient, remainder) = dividend.divRem(divisor: divisor)

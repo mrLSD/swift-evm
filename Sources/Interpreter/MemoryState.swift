@@ -1,11 +1,25 @@
 import PrimitiveTypes
 
-/// EVM memory state struct. This struct is used to track the state of the execution context, accessed data and storages during execution.
+private final class CodeCache {
+    struct CodeEntry {
+        var code: [UInt8]?
+        var codeHash: H256?
+    }
+
+    var entries: [H160: CodeEntry] = [:]
+}
+
+/// Tracks the journaled state of one EVM transaction - the execution context, accessed data and storages during execution.
+///
+/// The backend must provide a stable snapshot for the lifetime of the root state. Apply transaction changes through
+/// the current `MemoryState` and create a new root for each new backend snapshot.
 public class MemoryState {
     /// Environment backend. This backend is used to retrieve account data and other information from the environment during execution.
     let backend: any Backend
 
-    /// State metadata. Represents the metadata of the execution context during all execution flow.
+    private let codeCache: CodeCache
+
+    /// Execution flags and access journal of the active substate. Gas belongs to its caller or machine.
     var metadata: Metadata
 
     /// State logs list. This list is used to store logs generated during execution and can be used for various purposes such as event emission, debugging, etc.
@@ -31,81 +45,72 @@ public class MemoryState {
     /// Created accounts set. This set is used to track created accounts during execution and can be used for various purposes such as reverting state changes, etc.
     var creates: Set<H160> = .init()
 
-    /// Struct to store metadata of the execution context. This struct is used to track the state of the execution context
+    /// Execution context and journal of a single substate.
     public struct Metadata: Equatable, Sendable {
-        /// State gasometer.
-        private(set) var gasometer: Gas
-
         /// EVM id static call flag. This flag indicates whether the current execution context is a static call or not.
         /// A static call is a call that does not allow state modifications and is used for read-only operations. This flag
         /// can be used to enforce restrictions on certain operations that are not allowed in static calls, such as modifying
         /// storage, emitting events, etc.
         let isStatic: Bool
 
-        /// Optional depth of the call stack. This can be used to track the depth of nested calls and can be useful
-        /// for various purposes such as gas calculation, access control, etc.
+        /// Message depth, starting at zero. The transaction root has no depth.
         let depth: UInt?
 
-        /// Optional accessed data struct. This struct can be used to track the state of accessed data during
-        /// execution and can be used for various purposes such as gas calculation, access control, etc.
-        /// The presence of this struct indicates that the current execution context is a Berlin hard fork or later, where
-        /// access lists are introduced.
-        var accessed: Accessed?
+        /// Optional access journal for the current frame. From Berlin onward it records warmed account addresses
+        /// and storage slots for cold and warm gas accounting (EIP-2929). From Prague it also caches resolved
+        /// delegation targets (EIP-7702). Before Berlin the journal is `nil`.
+        private(set) var accessed: Accessed?
 
-        /// Initialize `Metadata` with predefined static call flag and optional depth.
-        public init(gasometer: Gas, hardFork: HardFork) {
-            self.accessed = hardFork.isBerlin() ? Accessed() : nil
-            self.gasometer = gasometer
-            self.depth = nil
-            self.isStatic = false
+        /// The transaction's hard fork. Every child inherits this value, so the same rules govern execution
+        /// and the presence of the access journal throughout the call tree.
+        let hardFork: HardFork
+
+        /// Creates root metadata for a transaction. The access journal starts empty from Berlin.
+        public init(hardFork: HardFork) {
+            self.init(isStatic: false, depth: nil, hardFork: hardFork)
         }
 
-        /// Initialize `Metadata` with predefined gasometer, static call flag, optional depth and optional accessed data struct.
-        public init(gasometer: Gas, isStatic: Bool, depth: UInt?, accessed: Accessed?) {
-            self.gasometer = gasometer
-            self.depth = depth
+        init(isStatic: Bool, depth: UInt?, hardFork: HardFork) {
             self.isStatic = isStatic
-            self.accessed = accessed
+            self.depth = depth
+            self.hardFork = hardFork
+            self.accessed = hardFork.isBerlin() ? Accessed() : nil
         }
 
-        /// Swallow commit implements part of logic for execution `exitCommit`:
-        /// - Record opcode stipend.
-        /// - Record an explicit refund.
-        /// - Merge warmed accounts and storages
+        /// Merge a committed child's warm addresses, slots and delegation targets.
+        /// The child wins if both journals contain a target for the same authority.
         public mutating func swallowCommit(from other: borrowing Self) {
-            gasometer.recordStipend(stipend: other.gasometer.remaining)
-            gasometer.recordRefund(refund: other.gasometer.refunded)
-
-            // Optimized merge warmed accounts and storages
             if let otherAccessed = other.accessed {
-                if accessed == nil {
-                    accessed = otherAccessed
-                } else {
-                    accessed?.merge(with: otherAccessed)
-                }
+                accessed?.merge(with: otherAccessed)
             }
         }
 
-        /// Swallow revert implements part of logic for execution  `exitRevert`:
-        /// - Record opcode stipend.
-        public mutating func swallowRevert(from other: Self) {
-            gasometer.recordStipend(stipend: other.gasometer.remaining)
-        }
-
-        /// Create a child `Metadata` with a fresh gasometer, propagated static flag, incremented depth, and reset
-        /// accessed data when present.
-        public func spitChild(gasLimit: UInt64, isStatic: Bool) -> Self {
+        /// Creates child metadata on the parent's hard fork. The first child of the
+        /// root has depth zero, and each subsequent level increments the depth. A static parent always produces
+        /// a static child.
+        ///
+        /// From Berlin the child starts with an empty local journal. Accesses recorded by ancestors remain
+        /// visible through the parent chain. Committing merges the child's entries. Reverting discards them.
+        ///
+        /// - Parameters:
+        ///   - isStatic: Whether the new call requests static execution.
+        /// - Returns: The metadata for the new child frame.
+        public func spitChild(isStatic: Bool) -> Self {
             return Self(
-                gasometer: Gas(limit: gasLimit),
                 isStatic: isStatic || self.isStatic,
                 depth: depth.map { $0 + 1 } ?? 0,
-                accessed: accessed.map { _ in Accessed() }
+                hardFork: hardFork
             )
         }
 
         /// Mark a single address as accessed, if access lists are enabled.
         public mutating func accessAddress(_ address: H160) {
             accessed?.setAccessAddress(address)
+        }
+
+        /// Merges the sequence into the frame's warm set. Before Berlin the sequence is left unread.
+        mutating func accessAddresses<S: Sequence>(_ addresses: S) where S.Element == H160 {
+            accessed?.accessAddresses(addresses)
         }
 
         /// Mark multiple addresses as accessed, if access lists are enabled.
@@ -244,66 +249,100 @@ public class MemoryState {
         }
     }
 
-    /// Initialize `MemoryState` with predefined metadata.
-    public init(gasLimit: UInt64, backend: any Backend, hardFork: HardFork) {
-        self.metadata = Metadata(gasometer: Gas(limit: gasLimit), hardFork: hardFork)
+    /// Creates a root journal for a transaction on the given fork.
+    public init(backend: any Backend, hardFork: HardFork) {
+        self.metadata = Metadata(hardFork: hardFork)
         self.backend = backend
+        self.codeCache = CodeCache()
     }
 
-    /// Initialize `MemoryState` with predefined metadata, backend.
+    /// Creates a state with the supplied execution context and access journal.
     public init(metadata: Metadata, backend: any Backend) {
         self.metadata = metadata
         self.backend = backend
+        self.codeCache = CodeCache()
     }
 
-    /// Get known account by address. This function is used to retrieve the state of an account by its address.
-    /// It first checks the current state's accounts mapping, and if the account is not found, it recursively checks the
-    /// parent state until it finds the account or reaches the top-level state.
+    private init(sharingBackendWith state: MemoryState, metadata: Metadata) {
+        self.metadata = metadata
+        self.backend = state.backend
+        self.codeCache = state.codeCache
+    }
+
+    /// Returns the nearest journaled account, starting in the current frame.
     public func knownAccount(_ address: H160) -> StateAccount? {
-        if let account = accounts[address] {
-            return account
+        var state: MemoryState? = self
+        while let current = state {
+            if let account = current.accounts[address] {
+                return account
+            }
+            state = current.parent
         }
-        return parent?.knownAccount(address)
+        return nil
     }
 
-    /// Get known storage value by address and key. This function is used to retrieve the value of a storage slot by its address and key.
+    /// Returns the nearest journaled slot value, or `nil` if the backend must supply it.
+    /// A slot written after a reset wins in that frame. The reset hides all older values.
     public func knownStorage(address: H160, key: H256) -> H256? {
-        if let accountStorage = storages[address], let value = accountStorage[key] {
-            return value
+        var state: MemoryState? = self
+        while let current = state {
+            if let value = current.storages[address]?[key] {
+                return value
+            }
+            if current.accounts[address]?.reset == true {
+                return .ZERO
+            }
+            state = current.parent
         }
-        if let account = accounts[address], account.reset {
-            return H256.ZERO
+        return nil
+    }
+
+    /// A reset in any enclosing state makes the transaction's original storage zero.
+    private func knownOriginalStorage(_ address: H160) -> H256? {
+        var state: MemoryState? = self
+        while let current = state {
+            if current.accounts[address]?.reset == true {
+                return .ZERO
+            }
+            state = current.parent
         }
-        return parent?.knownStorage(address: address, key: key)
+        return nil
     }
 
     /// Check is account address is cold by address.
     public func isCold(_ address: H160) -> Bool {
-        return recursiveIsCold { accessed in accessed.addresses.contains(address) }
+        return isCold { accessed in accessed.addresses.contains(address) }
     }
 
     /// Check is storage slot is cold by address and key.
     public func isStorageCold(address: H160, key: H256) -> Bool {
-        return recursiveIsCold { accessed in
-            accessed.storage.contains(Storage(address: address, index: key))
-        }
+        let slot = Storage(address: address, index: key)
+        return isCold { accessed in accessed.storage.contains(slot) }
     }
 
-    /// Check recursively if account or storage is cold.
-    private func recursiveIsCold(_ f: (Accessed) -> Bool) -> Bool {
-        let localIsAccessed = metadata.accessed.map(f) ?? false
-        if localIsAccessed {
-            return false
+    /// Returns `true` if `wasAccessed` matches no access journal from the current frame up to the root.
+    /// Before Berlin frames keep no journal, so the result is always `true`.
+    private func isCold(_ wasAccessed: (Accessed) -> Bool) -> Bool {
+        var state: MemoryState? = self
+        while let current = state {
+            if current.metadata.accessed.map(wasAccessed) == true {
+                return false
+            }
+            state = current.parent
         }
-        return parent?.recursiveIsCold(f) ?? true
+        return true
     }
 
     /// Check is account address marked as deleted in current or parent state.
     public func isDeleted(_ address: H160) -> Bool {
-        if deletes.contains(address) {
-            return true
+        var state: MemoryState? = self
+        while let current = state {
+            if current.deletes.contains(address) {
+                return true
+            }
+            state = current.parent
         }
-        return parent?.isDeleted(address) ?? false
+        return false
     }
 
     /// Get account by address and cache it.
@@ -312,25 +351,13 @@ public class MemoryState {
             return existingAccount
         }
 
-        let account: StateAccount
-
-        // We already checked current state for known account. So we can check directly from parent states for known account.
-        if let knownAccount = parent?.knownAccount(address) {
-            // We actually clone known account here to avoid mutating parent state. This is important for correct handling account state.
-            // And we clear `reset` flag to avoid incorrect handling state.
-            account = StateAccount(
-                basic: knownAccount.basic,
-                code: knownAccount.code,
-                reset: false
-            )
-        } else {
-            // Get account data from backend if account is not known in current state or parent states.
-            account = StateAccount(
-                basic: backend.basic(address: address),
-                code: nil,
-                reset: false
-            )
-        }
+        // The current journal has no entry, so the search continues from the parent. It returns the nearest
+        // ancestor's account, or the backend's data if no ancestor knows the address.
+        // The account is a copy: changes made here do not reach the parent before commit. `reset` is cleared
+        // because a storage reset belongs to the frame that performed it. The code hash is kept, so the code
+        // is not hashed again.
+        // Only the root has no parent, so only it uses the fallback on the right of `??`.
+        let account = parent?.loadAccountForFrame(address) ?? StateAccount(basic: backend.basic(address: address), code: nil, reset: false)
 
         accounts[address] = account
         return account
@@ -339,7 +366,7 @@ public class MemoryState {
     /// Increment nonce for address in the state
     public func incNonce(address: H160) -> Result<Void, Machine.ExitError> {
         let account = getAccountAndTouch(address)
-        if account.basic.nonce >= U256(from: UInt64.max) {
+        if account.basic.nonce == UInt64.max {
             return .failure(Machine.ExitError.MaxNonce)
         }
         accounts[address]?.basic.incNonce()
@@ -380,42 +407,44 @@ public class MemoryState {
 
     /// Check if account was created in this or parent state.
     public func isCreated(_ address: H160) -> Bool {
-        if creates.contains(address) {
-            return true
+        var state: MemoryState? = self
+        while let current = state {
+            if current.creates.contains(address) {
+                return true
+            }
+            state = current.parent
         }
-        return parent?.isCreated(address) ?? false
+        return false
     }
 
-    /// Set account code.
+    /// Set account code and its hash, computed once here rather than on every read.
     public func setCode(address: H160, code: [UInt8]) {
         _ = getAccountAndTouch(address)
-        accounts[address]?.code = code
+        accounts[address]?.setCode(code)
     }
 
-    /// Check if the account at the given address is empty.
-    /// An account is empty if its balance is zero, its nonce is zero, and its code is empty.
+    /// Sets an authority's code in EIP-7702 step 8 using the balance and nonce read for this address
+    /// in step 6. The first write replaces both code and hash, so it needs no further account lookup.
+    /// As in `getAccountAndTouch`, a new entry starts with `reset` clear and a local entry keeps its flag.
+    func setCode(address: H160, code: [UInt8], basic: BasicAccount) {
+        accounts[address, default: StateAccount(basic: basic, code: nil, reset: false)].setCode(code)
+    }
+
+    /// Check if the account at the given address is empty (EIP-161): zero balance, zero nonce and no code.
+    ///
+    /// Known nonempty code settles the check without reading account data. Otherwise, check balance and nonce
+    /// before asking the backend about code. This check never loads bytecode or requests its hash.
     ///
     /// - Parameter address: The address to check.
     /// - Returns: `true` if the account is empty, `false` otherwise.
     public func isEmpty(address: H160) -> Bool {
-        if let account = knownAccount(address) {
-            if !account.basic.balance.isZero || !account.basic.nonce.isZero {
-                return false
-            }
-
-            if let code = account.code {
-                return code.isEmpty
-            }
-            return backend.code(address: address).isEmpty
+        let account = knownAccount(address)
+        let hasCode = knownHasCode(address: address, account: account)
+        if hasCode == true {
+            return false
         }
-
-        // If not known locally, fetch data from the environment backend.
-        let basic = backend.basic(address: address)
-
-        // Account is empty if: balance == 0 AND nonce == 0 AND code is empty.
-        return basic.balance.isZero &&
-            basic.nonce.isZero &&
-            backend.code(address: address).isEmpty
+        let basic = account?.basic ?? backend.basic(address: address)
+        return basic.balance.isZero && basic.nonce == 0 && !(hasCode ?? backend.hasCode(address: address))
     }
 
     /// Internal helper to swap the entire state data between two instances.
@@ -433,25 +462,20 @@ public class MemoryState {
 
     /// Enter a new `substate` by creating a child `MemoryState` with the current state as its parent.
     /// The current state data is "pushed" into a parent state, and 'self' becomes a fresh substate.
-    public func enter(gasLimit: UInt64, isStatic: Bool) {
-        let oldState = MemoryState(metadata: metadata, backend: backend)
+    public func enter(isStatic: Bool) {
+        let child = metadata.spitChild(isStatic: isStatic)
+        let oldState = MemoryState(sharingBackendWith: self, metadata: child)
 
-        // Push current data to oldState
+        // Move the parent journal into oldState and start with the empty child journal.
         swapState(with: oldState)
-
-        // Re-establish the link: self is now the child of oldState
-        metadata = metadata.spitChild(gasLimit: gasLimit, isStatic: isStatic)
         parent = oldState
     }
 
     /// Exit commit represents successful execution of the `substate`.
     ///
     /// It includes:
-    /// - swallow commit:
-    ///   - gas recording
-    ///   - warmed accesses merging
-    /// - logs merging
-    /// - for account existed from substate with reset flag, remove storages by keys
+    /// - logs, warmed accesses and delegation targets
+    /// - clearing parent storage for accounts reset by the child
     /// - merge substate data: accounts, storages, tstorages, deletes, creates
     ///
     /// - Throws: `fatalError` if called on a root state.
@@ -464,7 +488,7 @@ public class MemoryState {
         // Break the self-referencing cycle created by swapping parent pointers
         exited.parent = nil
 
-        // 2. Process metadata (gas and warmed access lists)
+        // 2. Merge the child's access journal.
         metadata.swallowCommit(from: exited.metadata)
 
         // 3. Merge logs
@@ -473,15 +497,17 @@ public class MemoryState {
         // 4. Handle Storage Resets
         // If an account in the substate has the 'reset' flag, we clear the storage
         // for that address in the parent state (which is now 'self').
-        for (address, account) in exited.accounts {
-            if account.reset {
-                storages[address] = nil
-            }
+        for (address, account) in exited.accounts where account.reset {
+            storages[address] = nil
         }
 
         // 5. Merge substate data into current state
-        // Merge Accounts
-        accounts.merge(exited.accounts) { _, new in new }
+        // A child account snapshot must not erase an earlier parent reset.
+        accounts.merge(exited.accounts) { old, new in
+            var merged = new
+            merged.reset = old.reset || new.reset
+            return merged
+        }
 
         // Merge Storages (Dictionary of Dictionaries)
         for (address, subStorage) in exited.storages {
@@ -519,22 +545,31 @@ public class MemoryState {
 
         // Break the self-referencing cycle created by swapping parent pointers
         exited.parent = nil
-
-        // Swallow only gas stipend from the reverted substate
-        metadata.swallowRevert(from: exited.metadata)
     }
 
-    /// Exit discard. Represents discard execution of the `substate`.
-    ///
-    /// - Throws: `fatalError` if called on a root state.
-    public func exitDiscard() {
-        guard let exited = parent else { fatalError("Cannot discard on root substate") }
+    /// Copies the account for a child frame from the nearest journal or loads it from the backend,
+    /// without recording it in this journal. A storage reset belongs to the frame that performed it,
+    /// not to the child.
+    private func loadAccountForFrame(_ address: H160) -> StateAccount {
+        guard var account = knownAccount(address) else {
+            return StateAccount(basic: backend.basic(address: address), code: nil, reset: false)
+        }
+        account.reset = false
+        return account
+    }
 
-        // Swap back: restore parent data to 'self'
-        swapState(with: exited)
+    /// Checks the sender's current balance before opening the call journal. Insufficient funds
+    /// leave no child to roll back. The transfer reuses the checked account in the new journal.
+    func enterCall(transfer: Transfer) -> Result<Void, Machine.ExitError> {
+        let source = loadAccountForFrame(transfer.source)
+        guard source.basic.balance >= transfer.value else {
+            return .failure(.OutOfFund)
+        }
 
-        // Break the self-referencing cycle created by swapping parent pointers
-        exited.parent = nil
+        enter(isStatic: false)
+        accounts[transfer.source] = source
+        applyTransfer(transfer)
+        return .success(())
     }
 
     /// Transfer value between two accounts.
@@ -544,17 +579,21 @@ public class MemoryState {
         if source.basic.balance < transfer.value {
             return .failure(.OutOfFund)
         }
-        // Transfer to self is allowed and should not change the state, so we can skip it.
+        applyTransfer(transfer)
+        return .success(())
+    }
+
+    /// Both paths have already touched the source and checked its balance.
+    private func applyTransfer(_ transfer: Transfer) {
+        // A self-transfer still requires sufficient funds, but leaves the balance unchanged.
         if transfer.source == transfer.target {
-            return .success(())
+            return
         }
 
         accounts[transfer.source]?.basic.subBalance(transfer.value)
 
         _ = getAccountAndTouch(transfer.target)
         accounts[transfer.target]?.basic.addBalance(transfer.value)
-
-        return .success(())
     }
 
     /// Withdraw value from an account.
@@ -591,12 +630,16 @@ public class MemoryState {
         return knownTStorage(address: address, key: key) ?? .ZERO
     }
 
-    /// Retrieve transient storage value recursively from current or parent states.
+    /// Returns the nearest transient write, including an explicit zero.
     public func knownTStorage(address: H160, key: H256) -> H256? {
-        if let accountTStorage = tstorages[address], let value = accountTStorage[key] {
-            return value
+        var state: MemoryState? = self
+        while let current = state {
+            if let value = current.tstorages[address]?[key] {
+                return value
+            }
+            state = current.parent
         }
-        return parent?.knownTStorage(address: address, key: key)
+        return nil
     }
 
     /// Set transient storage value for address and key.
@@ -609,44 +652,75 @@ public class MemoryState {
 
     // MARK: - EIP-7702 Authority Logic
 
-    /// Get authority target from the current state. If it's `None`, look recursively in the parent state.
-    public func getAuthorityTargetRecursive(authority: H160) -> H160? {
-        if let target = metadata.accessed?.getAuthorityTarget(authority) {
-            return target
-        }
-        return parent?.getAuthorityTargetRecursive(authority: authority)
+    /// Either the account's own code or the target of its delegation designation.
+    enum AuthorityCode {
+        case Code([UInt8])
+        case Delegated(H160)
     }
 
-    /// EIP-7702: Check if the authority is cold.
-    /// - Parameter address: The authority address to check.
-    /// - Returns: `true` or `false` if the target is found and checked, otherwise `nil`.
-    public func isAuthorityCold(address: H160) -> Bool? {
-        return getAuthorityTarget(authority: address).map { isCold($0) }
-    }
-
-    /// Get authority target (EIP-7702) delegated address.
-    ///
-    /// First, it attempts to retrieve the authority target from the cache recursively
-    /// through parent states. If not found in the cache, it retrieves the code for the
-    /// authority address and checks if it's a delegation designator. If true, it adds
-    /// the result to the cache and returns the delegated target address.
-    ///
-    /// - Parameter authority: The authority address.
-    /// - Returns: The delegated target address, if found.
-    public func getAuthorityTarget(authority: H160) -> H160? {
+    /// Reads an account's code once, reusing a cached delegation target when available.
+    /// Valid delegation designations are cached in the current substate; ordinary code is returned as is.
+    func authorityCode(_ authority: H160) -> AuthorityCode {
         // 1. Try to read from recursive cache
-        if let targetAddress = getAuthorityTargetRecursive(authority: authority) {
-            return targetAddress
+        if let target = getAuthorityTargetRecursive(authority: authority) {
+            return .Delegated(target)
         }
 
         // 2. If not found in cache, get the code for the authority address.
         // This uses the 'code' method from the Backend implementation (local cache + backend).
-        let authorityCode = code(address: authority)
+        let code = self.code(address: authority)
 
         // 3. Check if the code represents a delegation designator (EIP-7702 logic).
-        if let target = Authorization.getDelegatedAddress(authorityCode) {
-            // Add the found target to the local substate metadata cache.
-            metadata.addAuthority(authority: authority, address: target)
+        guard let target = Authorization.getDelegatedAddress(code) else {
+            return .Code(code)
+        }
+        // Add the found target to the local substate metadata cache.
+        metadata.addAuthority(authority: authority, address: target)
+        return .Delegated(target)
+    }
+
+    /// Finds a cached delegation target that still matches the visible account code.
+    public func getAuthorityTargetRecursive(authority: H160) -> H160? {
+        var state: MemoryState? = self
+        var visibleCode: [UInt8]?
+        while let currentState = state {
+            // A touch can copy the same code into several substates. Only the nearest copy is visible.
+            if visibleCode == nil {
+                visibleCode = currentState.accounts[authority]?.code
+            }
+
+            if let target = currentState.metadata.accessed?.getAuthorityTarget(authority) {
+                if let visibleCode {
+                    if Authorization.getDelegatedAddress(visibleCode) != target {
+                        return nil
+                    }
+                }
+
+                return target
+            }
+
+            state = currentState.parent
+        }
+
+        return nil
+    }
+
+    /// Checks whether the authority's EIP-7702 delegation target is cold, without warming it.
+    /// - Parameter address: The authority address to check.
+    /// - Returns: `true` for a cold target, `false` for a warm target, or `nil` for an undelegated account.
+    public func isAuthorityCold(address: H160) -> Bool? {
+        return getAuthorityTarget(authority: address).map { isCold($0) }
+    }
+
+    /// Resolves an authority's EIP-7702 delegation target from its current code.
+    ///
+    /// A cached target is reused unless the nearest local code no longer designates it.
+    /// On a miss, a target decoded from the visible code is saved in the current access journal, if present.
+    ///
+    /// - Parameter authority: The authority address.
+    /// - Returns: The delegated target address, if found.
+    public func getAuthorityTarget(authority: H160) -> H160? {
+        if case .Delegated(let target) = authorityCode(authority) {
             return target
         }
 
@@ -665,7 +739,7 @@ extension MemoryState: Backend {
         return backend.origin()
     }
 
-    public func blockHash(number: U256) -> H256 {
+    public func blockHash(number: U256) -> H256? {
         return backend.blockHash(number: number)
     }
 
@@ -709,45 +783,58 @@ extension MemoryState: Backend {
         return backend.getBlobHash(index: index)
     }
 
-    // MARK: - State Information (Cache First, then Backend)
+    // MARK: - State Information
 
     public func exists(address: H160) -> Bool {
         return knownAccount(address) != nil || backend.exists(address: address)
     }
 
     public func basic(address: H160) -> BasicAccount {
-        guard let basic = knownAccount(address)?.basic else {
-            let account = getAccountAndTouch(address)
-            return account.basic
-        }
-        return basic
+        return knownAccount(address)?.basic ?? backend.basic(address: address)
     }
 
     public func code(address: H160) -> [UInt8] {
-        guard let code = knownAccount(address)?.code else {
-            let code = backend.code(address: address)
-            // Cache code in the state for future accesses.
-            setCode(address: address, code: code)
+        if let code = knownAccount(address)?.code ?? codeCache.entries[address]?.code {
             return code
         }
+        let code = backend.code(address: address)
+        codeCache.entries[address, default: .init()].code = code
         return code
     }
 
-    public func storage(address: H160, index: H256) -> H256 {
-        guard let value = knownStorage(address: address, key: index) else {
-            let value = backend.storage(address: address, index: index)
-            // Cache storage value in the state for future accesses.
-            setStorage(address: address, key: index, value: value)
-            return value
+    public func codeHash(address: H160) -> H256 {
+        if let codeHash = knownAccount(address)?.codeHash ?? codeCache.entries[address]?.codeHash {
+            return codeHash
         }
-        return value
+        let codeHash = backend.codeHash(address: address)
+        codeCache.entries[address, default: .init()].codeHash = codeHash
+        return codeHash
+    }
+
+    public func hasCode(address: H160) -> Bool {
+        knownHasCode(address: address, account: knownAccount(address)) ?? backend.hasCode(address: address)
+    }
+
+    private func knownHasCode(address: H160, account: StateAccount?) -> Bool? {
+        if let codeHash = account?.codeHash {
+            return codeHash != .KECCAK_EMPTY
+        }
+        let cached = codeCache.entries[address]
+        if let code = cached?.code {
+            return !code.isEmpty
+        }
+        return cached?.codeHash.map { $0 != .KECCAK_EMPTY }
+    }
+
+    public func storage(address: H160, index: H256) -> H256 {
+        return knownStorage(address: address, key: index) ?? backend.storage(address: address, index: index)
     }
 
     public func isEmptyStorage(address: H160) -> Bool {
         backend.isEmptyStorage(address: address)
     }
 
-    public func originalStorage(address: H160, index: H256) -> H256? {
-        backend.originalStorage(address: address, index: index)
+    public func originalStorage(address: H160, index: H256) -> H256 {
+        knownOriginalStorage(address) ?? backend.originalStorage(address: address, index: index)
     }
 }

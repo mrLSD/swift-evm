@@ -1,4 +1,4 @@
-public enum HardFork: UInt8, CustomStringConvertible, CaseIterable {
+public enum HardFork: UInt8, CustomStringConvertible, CaseIterable, Sendable {
     // Frontier               0
     case Frontier
     // Homestead              1150000
@@ -27,10 +27,6 @@ public enum HardFork: UInt8, CustomStringConvertible, CaseIterable {
     case Prague
     // Osaka                  TBD
     case Osaka
-
-    static func latest() -> Self {
-        .Prague
-    }
 
     func isFrontier() -> Bool {
         self.rawValue >= Self.Frontier.rawValue

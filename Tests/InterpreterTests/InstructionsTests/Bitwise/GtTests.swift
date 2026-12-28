@@ -14,6 +14,26 @@ final class InstructionGtSpec: QuickSpec {
 
     override class func spec() {
         describe("Instruction GT") {
+            it("compares every unsigned limb and prioritizes the highest differing limb") {
+                let cases: [(smaller: U256, larger: U256)] = [
+                    (.init(from: [1, 2, 3, 4]), .init(from: [2, 2, 3, 4])),
+                    (.init(from: [1, 2, 3, 4]), .init(from: [1, 3, 3, 4])),
+                    (.init(from: [1, 2, 3, 4]), .init(from: [1, 2, 4, 4])),
+                    (.init(from: [1, 2, 3, 4]), .init(from: [1, 2, 3, 5])),
+                    (.init(from: UInt64.max), .init(from: [0, 1, 0, 0])),
+                    (.init(from: [.max, .max, 0, 0]), .init(from: [0, 0, 1, 0])),
+                    (.init(from: [.max, .max, .max, 0]), .init(from: [0, 0, 0, 1])),
+                    (.init(from: 5), .init(from: [0, 0, 0, 0x8000_0000_0000_0000])),
+                ]
+                for fork in HardFork.allCases {
+                    for (smaller, larger) in cases {
+                        expectBinaryOpcode(.GT, smaller, larger, result: .ZERO, gas: 3, fork: fork)
+                        expectBinaryOpcode(.GT, larger, smaller, result: U256(from: 1), gas: 3, fork: fork)
+                        expectBinaryOpcode(.GT, larger, larger, result: .ZERO, gas: 3, fork: fork)
+                    }
+                }
+            }
+
             it("a > b") {
                 let m = Self.machine
 

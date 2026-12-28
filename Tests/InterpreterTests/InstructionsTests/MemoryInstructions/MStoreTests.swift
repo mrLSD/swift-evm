@@ -7,6 +7,21 @@ import Quick
 final class MStoreSpec: QuickSpec {
     override class func spec() {
         describe("Instruction MSTORE") {
+            it("writes and reloads an unaligned word with exact gas and byte order") {
+                let m = TestMachine.machine(rawCode: [Opcode.MSTORE.rawValue, Opcode.PUSH1.rawValue, 1, Opcode.MLOAD.rawValue], gasLimit: 100)
+                let word = U256(from: [0x18191A1B1C1D1E1F, 0x1011121314151617, 0x08090A0B0C0D0E0F, 0x0001020304050607])
+                _ = m.stack.push(value: word)
+                _ = m.stack.push(value: U256(from: 1))
+
+                m.evalLoop()
+
+                expect(m.stack.peek(indexFromTop: 0)).to(beSuccess(word))
+                expect(m.stack.length).to(equal(1))
+                expect(m.memory.get(offset: 0, size: 34)).to(equal([0] + Array(0 ..< 32) + [0]))
+                expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                expect(m.gas.remaining).to(equal(85))
+            }
+
             it("with OutOfGas result for index=0") {
                 let m = TestMachine.machine(opcode: Opcode.MSTORE, gasLimit: 1)
                 _ = m.stack.push(value: U256(from: 0))
@@ -46,13 +61,13 @@ final class MStoreSpec: QuickSpec {
                 m.evalLoop()
 
                 expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
-                expect(m.stack.length).to(equal(0))
+                expect(m.stack.length).to(equal(2))
                 expect(m.gas.remaining).to(equal(7))
                 expect(m.gas.memoryGas.numWords).to(equal(5))
                 expect(m.gas.memoryGas.gasCost).to(equal(15))
             }
 
-            it("error MemoryOperation copyLimitExceeded") {
+            it("fails with OutOfGas before allocating beyond the memory limit") {
                 let m = TestMachine.machine(opcodes: [Opcode.MSTORE], gasLimit: 100, memoryLimit: 100)
 
                 _ = m.stack.push(value: U256(from: 1))
@@ -60,9 +75,10 @@ final class MStoreSpec: QuickSpec {
                 m.evalLoop()
 
                 expect(m.machineStatus)
-                    .to(equal(Machine.MachineStatus.Exit(.Error(.MemoryOperation(.SetLimitExceeded)))))
+                    .to(equal(.Exit(.Error(.OutOfGas))))
+                expect(m.memory.effectiveLength).to(equal(0))
 
-                expect(m.stack.length).to(equal(0))
+                expect(m.stack.length).to(equal(2))
                 expect(m.gas.remaining).to(equal(82))
                 expect(m.gas.memoryGas.numWords).to(equal(5))
                 expect(m.gas.memoryGas.gasCost).to(equal(15))
@@ -74,9 +90,9 @@ final class MStoreSpec: QuickSpec {
                 _ = m.stack.push(value: U256(from: [1, 1, 0, 0]))
                 m.evalLoop()
 
-                expect(m.machineStatus).to(equal(.Exit(.Error(.IntOverflow))))
-                expect(m.stack.length).to(equal(0))
-                expect(m.gas.remaining).to(equal(97))
+                expect(m.machineStatus).to(equal(.Exit(.Error(.OutOfGas))))
+                expect(m.stack.length).to(equal(2))
+                expect(m.gas.remaining).to(equal(100))
                 expect(m.gas.memoryGas.numWords).to(equal(0))
                 expect(m.gas.memoryGas.gasCost).to(equal(0))
             }

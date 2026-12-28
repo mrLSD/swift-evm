@@ -1,6 +1,4 @@
-import Foundation
-
-/// `BigUInt` Protocol - represent Bit Unsigner Integers
+/// Fixed-width limb storage and the operations required by the EVM.
 public protocol BigUInt: CustomStringConvertible, Equatable, Sendable, Hashable {
     /// `BigUInt` bytes
     var BYTES: [UInt64] { get }
@@ -8,7 +6,7 @@ public protocol BigUInt: CustomStringConvertible, Equatable, Sendable, Hashable 
     static var MAX: Self { get }
     /// Calculate `BigUInt` Zero value
     static var ZERO: Self { get }
-    /// Number bytes of `BigUInt`
+    /// Number of bytes in `BigUInt`
     static var numberBytes: UInt8 { get }
     /// Number base - count of `UInt64` (base) values. It's always: `numberBytes/8`
     static var numberBase: UInt8 { get }
@@ -23,13 +21,19 @@ public protocol BigUInt: CustomStringConvertible, Equatable, Sendable, Hashable 
     /// It suppose to be little endian array of values.
     init(from value: [UInt64])
 
-    /// Create `BitUInt` from `little-endian` array
+    /// Division semantics belong to the concrete type, including through generic calls.
+    static func / (lhs: Self, rhs: Self) -> Self
+    static func % (lhs: Self, rhs: Self) -> Self
+    static func /= (lhs: inout Self, rhs: Self)
+    static func %= (lhs: inout Self, rhs: Self)
+
+    /// Create `BigUInt` from `little-endian` array
     static func fromLittleEndian(from val: [UInt8]) -> Self
 
-    /// Create `BitUInt` from `big-endian` array
+    /// Create `BigUInt` from `big-endian` array
     static func fromBigEndian(from val: [UInt8]) -> Self
 
-    /// Create `BigUInt` from hex `String`. Returns Result type
+    /// Parses ASCII hex digits after an optional `0x` or `0X` byte prefix.
     static func fromString(hex value: String) -> Result<Self, HexStringError>
 
     /// Encode to hex string with lowercase characters.
@@ -49,15 +53,7 @@ public protocol BigUInt: CustomStringConvertible, Equatable, Sendable, Hashable 
     var toBigEndian: [UInt8] { get }
 }
 
-/// Implementation of `BigUInt` common functionality
-public extension BigUInt {
-    /// Init `BigUInt` form `UInt64`
-    init(from value: UInt64) {
-        var data = [UInt64](repeating: 0, count: Int(Self.numberBase))
-        data[0] = value
-        self = Self(from: data)
-    }
-
+extension BigUInt {
     /// Calculate `BigUInt` Max value
     static var getMax: Self {
         Self(from: [UInt64](repeating: UInt64.max, count: Int(numberBase)))
@@ -67,30 +63,37 @@ public extension BigUInt {
     static var getZero: Self {
         Self(from: [UInt64](repeating: 0, count: Int(numberBase)))
     }
+}
+
+/// Implementation of `BigUInt` common functionality
+public extension BigUInt {
+    /// Init `BigUInt` from `UInt64`
+    init(from value: UInt64) {
+        var data = [UInt64](repeating: 0, count: Int(Self.numberBase))
+        data[0] = value
+        self = Self(from: data)
+    }
 
     /// Number base - count of `UInt64` (base) values. It's always: `numberBytes/8`
     static var numberBase: UInt8 {
         self.numberBytes / 8
     }
 
-    /// Get Uint value from `BigUInt`.
-    ///
-    /// - Returns:
-    ///   - `UInt` must be less than or equal to `UInt64(UInt.max)`. On 32-bit systems. For 64-bit systems always successful.
-    ///     `nil` corresponds to 32-bit systems, when `UInt` is greater than `UInt32.max`.
+    /// Converts the stored magnitude to UInt, or nil if it exceeds the host width.
     var getUInt: UInt? {
         guard BYTES.dropFirst().allSatisfy({ $0 == 0 }) else { return nil }
         return UInt(exactly: BYTES[0])
     }
 
-    /// Get int value from `BigUInt`.
-    ///
-    /// - Returns:
-    ///   - `Int` must be less than or equal to `UInt64(Int.max)`. On 32-bit systems. For 64-bit systems always successful.
-    ///     `nil` corresponds to 32-bit systems, when `Int` is greater than `Int32.max`.
+    /// Converts the stored magnitude to Int, or nil if it exceeds Int.max.
     var getInt: Int? {
         guard BYTES.dropFirst().allSatisfy({ $0 == 0 }) else { return nil }
         return Int(exactly: BYTES[0])
+    }
+
+    /// Converts the stored magnitude to Int, clamping oversized EVM offsets to Int.max.
+    var saturatingInt: Int {
+        return self.getInt ?? Int.max
     }
 
     /// Calculate is `BigUInt` value zero
@@ -98,7 +101,7 @@ public extension BigUInt {
         return self.BYTES.allSatisfy { $0 == 0 }
     }
 
-    /// Create `BitUInt` from `little-endian` array
+    /// Create `BigUInt` from `little-endian` array
     ///
     /// - Precondition:
     ///   - `from` value must be less than or equal to `numberBytes` of `BigUInt`.
@@ -115,7 +118,7 @@ public extension BigUInt {
         return Self(from: data)
     }
 
-    /// Create `BitUInt` from `big-endian` array
+    /// Create `BigUInt` from `big-endian` array
     ///
     /// - Precondition:
     ///   - `from` value must be less than or equal to `numberBytes` of `BigUInt`.
@@ -160,38 +163,35 @@ public extension BigUInt {
         return byteArray
     }
 
-    /// Create `BigUInt` from hex `String`. Returns Result type
+    /// Parses ASCII hex digits after an optional `0x` or `0X` byte prefix.
+    /// Checks the UTF-8 byte limit before reporting the first invalid character pair.
     static func fromString(hex value: String) -> Result<Self, HexStringError> {
-        var hex = value.hasPrefix("0x") || value.hasPrefix("0X")
-            ? String(value.dropFirst(2))
-            : value
-
-        if hex.isEmpty {
+        let bytes = value.utf8
+        let hasPrefix = bytes.starts(with: "0x".utf8) || bytes.starts(with: "0X".utf8)
+        let digits = bytes.dropFirst(hasPrefix ? 2 : 0)
+        if digits.isEmpty {
             return .success(Self.ZERO)
         }
 
-        // Validate Length
-        if hex.count > Int(numberBytes) * 2 {
+        let length = digits.count
+        if length > Int(numberBytes) * 2 {
             return .failure(.InvalidStringLength)
         }
 
-        // Handle Odd Length
-        if hex.count % 2 != 0 {
-            hex = "0" + hex
-        }
-
         var byteArray: [UInt8] = []
-        byteArray.reserveCapacity(hex.count / 2)
-
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let nextIndex = hex.index(index, offsetBy: 2)
-            let byteString = String(hex[index ..< nextIndex])
-            guard let byte = UInt8(byteString, radix: 16) else {
-                return .failure(.InvalidHexCharacter(byteString))
+        byteArray.reserveCapacity((length + 1) / 2)
+        var high: UInt8? = length.isMultiple(of: 2) ? nil : 0
+        for byte in digits {
+            guard let nibble = hexDecodeNibble(byte) else {
+                return .failure(.InvalidHexCharacter(invalidHexPair(in: digits)))
             }
-            byteArray.append(byte)
-            index = nextIndex
+
+            if let first = high {
+                byteArray.append((first << 4) | nibble)
+                high = nil
+            } else {
+                high = nibble
+            }
         }
 
         return .success(Self.fromBigEndian(from: byteArray))
@@ -222,66 +222,7 @@ public extension BigUInt {
             return "0"
         }
 
-        // Use BigEndian for human-readable string
-        let bytes = self.toBigEndian
-        let format = uppercase ? "%02X" : "%02x"
-
-        // Strip leading zeros
-        let hex = bytes
-            .drop { $0 == 0 }
-            .map { String(format: format, $0) }
-            .joined()
-
-        return hex
-    }
-}
-
-/// Implementation of `Equatable`
-public extension BigUInt {
-    /// Compare if `lhs` is less than `rhs`
-    static func cmpLess(lhs: Self, rhs: Self) -> Bool {
-        // Reversed iteration
-        for i in stride(from: Int(self.numberBase) - 1, through: 0, by: -1) {
-            if lhs.BYTES[i] < rhs.BYTES[i] {
-                return true
-            } else if lhs.BYTES[i] > rhs.BYTES[i] {
-                return false
-            }
-        }
-        // If all blocks are equal
-        return false
-    }
-
-    /// Operator `==`: Check if two `BigUInt` values are equal
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.BYTES == rhs.BYTES
-    }
-
-    /// Operator `!=`: Check if two `BigUInt` values are not equal
-    static func != (lhs: Self, rhs: Self) -> Bool {
-        !(lhs == rhs)
-    }
-
-    /// Operator `<`: Compare two `BigUInt` values
-    ///
-    /// For arbitrary precision numbers, as for any number, the digit with the greatest weight
-    /// (the most significant digit) is the most important when comparing.
-    static func < (lhs: Self, rhs: Self) -> Bool {
-        self.cmpLess(lhs: lhs, rhs: rhs)
-    }
-
-    /// Operator `>`: Compare two `BigUInt` values
-    static func > (lhs: Self, rhs: Self) -> Bool {
-        rhs < lhs
-    }
-
-    /// Operator `<=`: Compare two `BigUInt` values for less than or equal
-    static func <= (lhs: Self, rhs: Self) -> Bool {
-        !(lhs > rhs)
-    }
-
-    /// Operator `>=`: Compare two `BigUInt` values for less than or equal
-    static func >= (lhs: Self, rhs: Self) -> Bool {
-        !(lhs < rhs)
+        // Use BigEndian for human-readable string. `BigUInt` semantics: strip leading zero bytes.
+        return hexEncode(self.toBigEndian.drop { $0 == 0 }, uppercase: uppercase)
     }
 }

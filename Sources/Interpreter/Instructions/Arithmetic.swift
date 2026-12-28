@@ -14,7 +14,7 @@ import PrimitiveTypes
 enum ArithmeticInstructions {
     /// Executes the EVM `ADD` opcode (`0x01`).
     /// Pops two `U256` values, charges `VERYLOW` gas, and pushes the sum.
-    /// Returns early if the stack underflows or gas charging fails, leaving the machine unchanged.
+    /// Sets an error exit if the stack underflows or gas charging fails.
     static func add(machine m: Machine) {
         if !m.verifyStack(pop: 2) {
             return
@@ -24,8 +24,9 @@ enum ArithmeticInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let op1 = m.stackPop(), let op2 = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let op1 = m.stackPop()!
+        let op2 = m.stackPop()!
 
         let (newValue, _) = op1.overflowAdd(op2)
         m.stackPush(value: newValue)
@@ -33,7 +34,7 @@ enum ArithmeticInstructions {
 
     /// Executes the EVM `SUB` opcode (`0x03`).
     /// Pops two `U256` values, charges `VERYLOW` gas, and pushes the subtraction result.
-    /// Returns early if the stack underflows or gas charging fails, leaving the machine unchanged.
+    /// Sets an error exit if the stack underflows or gas charging fails.
     static func sub(machine m: Machine) {
         if !m.verifyStack(pop: 2) {
             return
@@ -43,8 +44,9 @@ enum ArithmeticInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let op1 = m.stackPop(), let op2 = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let op1 = m.stackPop()!
+        let op2 = m.stackPop()!
 
         let (newValue, _) = op1.overflowSub(op2)
         m.stackPush(value: newValue)
@@ -52,7 +54,7 @@ enum ArithmeticInstructions {
 
     /// Executes the EVM `MUL` opcode (`0x02`).
     /// Pops two `U256` values, charges `LOW` gas, and pushes the product.
-    /// Returns early if the stack underflows or gas charging fails, leaving the machine unchanged.
+    /// Sets an error exit if the stack underflows or gas charging fails.
     static func mul(machine m: Machine) {
         if !m.verifyStack(pop: 2) {
             return
@@ -62,8 +64,9 @@ enum ArithmeticInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let op1 = m.stackPop(), let op2 = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let op1 = m.stackPop()!
+        let op2 = m.stackPop()!
 
         let newValue = op1.mul(op2)
         m.stackPush(value: newValue)
@@ -71,7 +74,7 @@ enum ArithmeticInstructions {
 
     /// Executes the EVM `DIV` opcode (`0x04`).
     /// Pops two `U256` values, charges `LOW` gas, and pushes the quotient (or `0` if divisor is zero).
-    /// Returns early if the stack underflows or gas charging fails, leaving the machine unchanged.
+    /// Sets an error exit if the stack underflows or gas charging fails.
     static func div(machine m: Machine) {
         if !m.verifyStack(pop: 2) {
             return
@@ -81,8 +84,9 @@ enum ArithmeticInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let op1 = m.stackPop(), let op2 = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let op1 = m.stackPop()!
+        let op2 = m.stackPop()!
 
         let newValue = op2.isZero ? U256.ZERO : op1 / op2
         m.stackPush(value: newValue)
@@ -90,7 +94,7 @@ enum ArithmeticInstructions {
 
     /// Executes the EVM `MOD` opcode (`0x06`).
     /// Pops two `U256` values, charges `LOW` gas, and pushes the remainder (or `0` if divisor is zero).
-    /// Returns early if the stack underflows or gas charging fails, leaving the machine unchanged.
+    /// Sets an error exit if the stack underflows or gas charging fails.
     static func rem(machine m: Machine) {
         if !m.verifyStack(pop: 2) {
             return
@@ -100,8 +104,9 @@ enum ArithmeticInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let op1 = m.stackPop(), let op2 = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let op1 = m.stackPop()!
+        let op2 = m.stackPop()!
 
         let newValue = op2.isZero ? U256.ZERO : op1 % op2
         m.stackPush(value: newValue)
@@ -109,7 +114,7 @@ enum ArithmeticInstructions {
 
     /// Executes the EVM `SDIV` opcode (`0x05`).
     /// Pops two `U256` values, charges `LOW` gas, and pushes the signed quotient (or `0` if divisor is zero).
-    /// Returns early if the stack underflows or gas charging fails, leaving the machine unchanged.
+    /// Sets an error exit if the stack underflows or gas charging fails.
     static func sdiv(machine m: Machine) {
         if !m.verifyStack(pop: 2) {
             return
@@ -119,8 +124,9 @@ enum ArithmeticInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let op1 = m.stackPop(), let op2 = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let op1 = m.stackPop()!
+        let op2 = m.stackPop()!
 
         let iOp1 = I256.fromU256(op1)
         let iOp2 = I256.fromU256(op2)
@@ -130,7 +136,7 @@ enum ArithmeticInstructions {
 
     /// Executes the EVM `SMOD` opcode (`0x07`).
     /// Pops two `U256` values, charges `LOW` gas, and pushes the signed remainder (or `0` if divisor is zero).
-    /// Returns early if the stack underflows or gas charging fails, leaving the machine unchanged.
+    /// Sets an error exit if the stack underflows or gas charging fails.
     static func smod(machine m: Machine) {
         if !m.verifyStack(pop: 2) {
             return
@@ -140,8 +146,9 @@ enum ArithmeticInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let op1 = m.stackPop(), let op2 = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let op1 = m.stackPop()!
+        let op2 = m.stackPop()!
 
         let iOp1 = I256.fromU256(op1)
         let iOp2 = I256.fromU256(op2)
@@ -151,7 +158,7 @@ enum ArithmeticInstructions {
 
     /// Executes the EVM `ADDMOD` opcode (`0x08`).
     /// Pops three `U256` values, charges `MID` gas, and pushes `(a + b) % m` (or `0` if modulus is zero).
-    /// Returns early if the stack underflows or gas charging fails, leaving the machine unchanged.
+    /// Sets an error exit if the stack underflows or gas charging fails.
     static func addMod(machine m: Machine) {
         if !m.verifyStack(pop: 3) {
             return
@@ -161,8 +168,10 @@ enum ArithmeticInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let op1 = m.stackPop(), let op2 = m.stackPop(), let op3 = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let op1 = m.stackPop()!
+        let op2 = m.stackPop()!
+        let op3 = m.stackPop()!
 
         let op1u512 = U512(from: op1)
         let op2u512 = U512(from: op2)
@@ -170,18 +179,17 @@ enum ArithmeticInstructions {
 
         var newValueu512 = U512.ZERO
         if !op3u512.isZero {
-            // We ignore possible overflow, as we takes only first 4 elements from array as results
+            // The 257-bit sum fits in U512; reducing modulo a U256 value makes the result fit in U256.
             newValueu512 = (op1u512 + op2u512) % op3u512
         }
 
-        // Set first 4 elements from `U512`
-        let newValue = U256(from: Array(newValueu512.BYTES.prefix(4)))
+        let newValue = U256(truncating: newValueu512)
         m.stackPush(value: newValue)
     }
 
     /// Executes the EVM `MULMOD` opcode (`0x09`).
     /// Pops three `U256` values, charges `MID` gas, and pushes `(a * b) % m` (or `0` if modulus is zero).
-    /// Returns early if the stack underflows or gas charging fails, leaving the machine unchanged.
+    /// Sets an error exit if the stack underflows or gas charging fails.
     static func mulMod(machine m: Machine) {
         if !m.verifyStack(pop: 3) {
             return
@@ -191,41 +199,34 @@ enum ArithmeticInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let op1 = m.stackPop(), let op2 = m.stackPop(), let op3 = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let op1 = m.stackPop()!
+        let op2 = m.stackPop()!
+        let op3 = m.stackPop()!
 
-        let op1u512 = U512(from: op1)
-        let op2u512 = U512(from: op2)
-        let op3u512 = U512(from: op3)
-
-        var newValueu512 = U512.ZERO
-        if !op3u512.isZero {
-            // We ignore possible overflow, as we takes only first 4 elements from array as results
-            newValueu512 = (op1u512 * op2u512) % op3u512
-        }
-
-        // Set first 4 elements from `U512`
-        let newValue = U256(from: Array(newValueu512.BYTES.prefix(4)))
+        let remainder = op3.isZero ? U512.ZERO : op1.fullMul(op2) % U512(from: op3)
+        let newValue = U256(truncating: remainder)
         m.stackPush(value: newValue)
     }
 
     /// Executes the EVM `EXP` opcode (`0x0a`).
     /// Pops two `U256` values, charges dynamic gas via `GasCost.expCost` (based on the exponent), and pushes the result.
-    /// Returns early if the stack underflows or gas charging fails, leaving the machine unchanged.
+    /// Sets an error exit if the stack underflows or gas charging fails.
     static func exp(machine m: Machine) {
         if !m.verifyStack(pop: 2) {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard var op2 = m.stackPeek(indexFromTop: 1) else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        var op2 = m.stackPeek(indexFromTop: 1)!
 
         if !m.gasRecordCost(cost: GasCost.expCost(hardFork: m.hardFork, power: op2)) {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard var op1 = m.stackPop(), let _ = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        var op1 = m.stackPop()!
+        _ = m.stackPop()
 
         let one = U256(from: 1)
         var r = one
@@ -266,15 +267,17 @@ enum ArithmeticInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let op1 = m.stackPop(), let op2 = m.stackPop() else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let op1 = m.stackPop()!
+        let op2 = m.stackPop()!
 
         var newValue = op2
         if op1 < U256(from: 32) {
-            let bitIndex = Int(8 * op1.BYTES[0] + 7)
-            let bit = op2.BYTES[bitIndex / 64] & (1 << (bitIndex % 64)) != 0
+            // `op1 < 32` was checked above, so the conversion cannot fail.
+            let bitIndex = 8 * op1.getInt! + 7
+            let signBit = !((op2 >> bitIndex) & U256(from: 1)).isZero
             let mask = (U256(from: 1) << bitIndex) - U256(from: 1)
-            newValue = bit ? op2 | ~mask : op2 & mask
+            newValue = signBit ? op2 | ~mask : op2 & mask
         }
 
         m.stackPush(value: newValue)

@@ -14,6 +14,23 @@ final class InstructionSltSpec: QuickSpec {
 
     override class func spec() {
         describe("Instruction SLT") {
+            it("compares the signed minimum, minus one, zero and signed maximum in both orders") {
+                let minimum = U256(from: [0, 0, 0, 0x8000_0000_0000_0000])
+                let minusOne = U256.MAX
+                let maximum = U256(from: [.max, .max, .max, 0x7FFF_FFFF_FFFF_FFFF])
+                let cases: [(lhs: U256, rhs: U256, result: UInt64)] = [
+                    (minimum, minimum, 0), (minimum, minusOne, 1), (minimum, .ZERO, 1), (minimum, maximum, 1),
+                    (minusOne, minimum, 0), (minusOne, minusOne, 0), (minusOne, .ZERO, 1), (minusOne, maximum, 1),
+                    (.ZERO, minimum, 0), (.ZERO, minusOne, 0), (.ZERO, .ZERO, 0), (.ZERO, maximum, 1),
+                    (maximum, minimum, 0), (maximum, minusOne, 0), (maximum, .ZERO, 0), (maximum, maximum, 0),
+                ]
+                for fork in HardFork.allCases {
+                    for (lhs, rhs, result) in cases {
+                        expectBinaryOpcode(.SLT, lhs, rhs, result: U256(from: result), gas: 3, fork: fork)
+                    }
+                }
+            }
+
             it("a < b") {
                 let m = Self.machine
 

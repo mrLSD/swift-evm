@@ -5,7 +5,60 @@ import Quick
 
 final class ArithmeticDivRemSpec: QuickSpec {
     override class func spec() {
+        describe("quotient-one boundary") {
+            it("distinguishes d-1, d, d+1, 2d-1, 2d and 2d+1 without overflow") {
+                // d = 2^64+1. Expected quotient/remainder limbs are independent constants.
+                let d = U256(from: [1, 1, 0, 0])
+                let cases: [(U256, UInt64, U256)] = [
+                    (U256(from: [0, 1, 0, 0]), 0, U256(from: [0, 1, 0, 0])),
+                    (U256(from: [1, 1, 0, 0]), 1, .ZERO),
+                    (U256(from: [2, 1, 0, 0]), 1, U256(from: 1)),
+                    (U256(from: [1, 2, 0, 0]), 1, U256(from: [0, 1, 0, 0])),
+                    (U256(from: [2, 2, 0, 0]), 2, .ZERO),
+                    (U256(from: [3, 2, 0, 0]), 2, U256(from: 1)),
+                ]
+
+                for (a, q, r) in cases {
+                    let actual = a.divRem(divisor: d)
+                    expect(actual.quotient).to(equal(U256(from: q)), description: "a \(a)")
+                    expect(actual.remainder).to(equal(r), description: "a \(a)")
+                    expectDivisionIdentity(dividend: a.BYTES, divisor: d.BYTES, quotient: actual.quotient.BYTES, remainder: actual.remainder.BYTES, description: "a \(a)")
+                }
+            }
+
+            it("handles a divisor whose double would overflow U256") {
+                let divisor = U256(from: [1, 0, 0, 0x8000000000000000])
+                let actual = U256.MAX.divRem(divisor: divisor)
+                expect(actual.quotient).to(equal(U256(from: 1)))
+                expect(actual.remainder).to(equal(U256(from: [.max - 1, .max, .max, 0x7fffffffffffffff])))
+                expectDivisionIdentity(dividend: U256.MAX.BYTES, divisor: divisor.BYTES, quotient: actual.quotient.BYTES, remainder: actual.remainder.BYTES, description: "MAX / (2^255+1)")
+            }
+        }
+
         describe("divRem operation") {
+            it("preserves division operators through BigUInt generic dispatch") {
+                func check<T: BigUInt>(_ type: T.Type) {
+                    let dividend = T(from: 17)
+                    let divisor = T(from: 5)
+                    var quotient = dividend
+                    var remainder = dividend
+                    quotient /= divisor
+                    remainder %= divisor
+
+                    let directQuotient = dividend / divisor
+                    let directRemainder = dividend % divisor
+                    expect(directQuotient).to(equal(T(from: 3)))
+                    expect(directRemainder).to(equal(T(from: 2)))
+                    expect(quotient).to(equal(T(from: 3)))
+                    expect(remainder).to(equal(T(from: 2)))
+                }
+
+                check(U128.self)
+                check(U256.self)
+                check(U512.self)
+                check(BigUintSpec.TestUint128.self)
+            }
+
             context("common division cases") {
                 it("dividing by one") {
                     let a = U256(from: [1, 2, 3, 4])
@@ -157,44 +210,142 @@ final class ArithmeticDivRemSpec: QuickSpec {
                 }
             }
 
-            context("divmodWord for non UInt128") {
+            context("divModWord") {
                 it("100 / 2") {
-                    let (div, rem) = DivModUtils.divModWord64(hi: 0, lo: 100, y: 2)
+                    let (div, rem) = U256.divModWord(hi: 0, lo: 100, y: 2)
 
                     expect(div).to(equal(50))
                     expect(rem).to(equal(0))
                 }
 
                 it("100 / 6") {
-                    let (div, rem) = DivModUtils.divModWord64(hi: 0, lo: 100, y: 6)
+                    let (div, rem) = U256.divModWord(hi: 0, lo: 100, y: 6)
 
                     expect(div).to(equal(16))
                     expect(rem).to(equal(4))
                 }
 
-                it("hi 100 / 6") {
-                    let (div, rem) = DivModUtils.divModWord64(hi: 100, lo: 0, y: 6)
+                it("preserves the high bit of the remainder") {
+                    let high: UInt64 = 0x8000000000000000
+                    let (div, rem) = U256.divModWord(hi: high, lo: 0, y: .max)
 
-                    expect(div).to(equal(UInt64.max))
-                    expect(rem).to(equal(6))
+                    expect(div).to(equal(high))
+                    expect(rem).to(equal(high))
                 }
 
-                it("fuzz single random pair 1") {
-                    let a = UInt64.random(in: 1..<UInt64.max)
-                    let b = UInt64.random(in: 1..<UInt64.max)
-                    let (div, rem) = DivModUtils.divModWord64(hi: 0, lo: a, y: b)
+                it("handles zero, unit divisors and the largest representable quotient") {
+                    let cases: [(UInt64, UInt64, UInt64, UInt64, UInt64)] = [
+                        (0, 0, 1, 0, 0),
+                        (0, .max, 1, .max, 0),
+                        (0, .max, .max, 1, 0),
+                        (1, 0, 2, 0x8000000000000000, 0),
+                        (.max - 1, .max, .max, .max, .max - 1),
+                    ]
+                    for (hi, lo, divisor, quotient, remainder) in cases {
+                        let (q, r) = U256.divModWord(hi: hi, lo: lo, y: divisor)
 
-                    expect(div).to(equal(a/b))
-                    expect(rem).to(equal(a % b))
+                        expect(q).to(equal(quotient))
+                        expect(r).to(equal(remainder))
+                        expect(r < divisor).to(beTrue())
+                    }
                 }
 
-                it("fuzz single random pair 2") {
-                    let a = UInt64.random(in: 1..<UInt64.max)
-                    let b = UInt64.random(in: 1..<UInt64.max)
-                    let (div, rem) = DivModUtils.divModWord64(hi: 0, lo: a, y: b)
+                it("rejects a zero divisor") {
+                    expect(captureStandardError {
+                        expect {
+                            _ = U256.divModWord(hi: 0, lo: 1, y: 0)
+                        }.to(throwAssertion())
+                    }).to(contain("Division by zero"))
+                }
 
-                    expect(div).to(equal(a/b))
-                    expect(rem).to(equal(a % b))
+                it("rejects a quotient that does not fit in UInt64") {
+                    for hi: UInt64 in [6, 100] {
+                        expect(captureStandardError {
+                            expect {
+                                _ = U256.divModWord(hi: hi, lo: 0, y: 6)
+                            }.to(throwAssertion())
+                        }).to(contain("Quotient is not representable"))
+                    }
+                }
+            }
+
+            context("Knuth quotient correction") {
+                it("adds back the divisor after a nonzero higher quotient digit") {
+                    let a = U256(from: [0, 2, 2, 1])
+                    let divisor = U256(from: [1, 1, 1, 0])
+                    let (q, r) = a.divRem(divisor: divisor)
+
+                    expect(q).to(equal(U256(from: [0, 1, 0, 0])))
+                    expect(r).to(equal(U256(from: [0, 1, 1, 0])))
+                    expect(r < divisor).to(beTrue())
+                    expect(U512(from: q) * U512(from: divisor) + U512(from: r)).to(equal(U512(from: a)))
+                }
+
+                it("adds back U512 divisors of different lengths") {
+                    for words in 3 ... 7 {
+                        var divisor = [UInt64](repeating: 0, count: 8)
+                        divisor[0] = 1
+                        divisor[1] = 1
+                        divisor[words - 1] = 1
+                        var remainder = divisor
+                        remainder[0] = 0
+                        var dividend = remainder
+                        for i in 0 ..< words {
+                            dividend[i + 1] += divisor[i]
+                        }
+                        let (q, r) = U512(from: dividend).divRem(divisor: U512(from: divisor))
+
+                        expect(q).to(equal(U512(from: [0, 1, 0, 0, 0, 0, 0, 0])), description: "divisor words \(words)")
+                        expect(r).to(equal(U512(from: remainder)), description: "divisor words \(words)")
+                        expect(r < U512(from: divisor)).to(beTrue(), description: "divisor words \(words)")
+                    }
+                }
+
+                it("propagates corrected quotient digits through a full U512 dividend") {
+                    // a = (b^3 - b^2 - b) * b^5, divisor = b^2 - 1, b = 2^64.
+                    let a = U512(from: [0, 0, 0, 0, 0, 0, .max, .max - 1])
+                    let divisor = U512(from: [.max, .max, 0, 0, 0, 0, 0, 0])
+                    let (q, r) = a.divRem(divisor: divisor)
+
+                    expect(q).to(equal(U512(from: [.max, .max - 1, .max, .max - 1, .max, .max - 1, 0, 0])))
+                    expect(r).to(equal(U512(from: [.max, .max - 1, 0, 0, 0, 0, 0, 0])))
+                    expect(r < divisor).to(beTrue())
+                }
+
+                it("stops correction when r_hat overflows") {
+                    // With base b = 2^64, q_hat = b-1 and r_hat = b-2 before correction.
+                    let a = U256(from: [0, .max, .max - 1, 0])
+                    let divisor = U256(from: [.max, .max, 0, 0])
+                    let (q, r) = a.divRem(divisor: divisor)
+
+                    expect(q).to(equal(U256(from: UInt64.max - 1)))
+                    expect(r).to(equal(U256(from: [.max - 1, .max, 0, 0])))
+                    expect(r < divisor).to(beTrue())
+                    expect(U512(from: q) * U512(from: divisor) + U512(from: r)).to(equal(U512(from: a)))
+                }
+
+                it("corrects the estimate twice before r_hat overflows") {
+                    let a = U256(from: [0, 0, 0x8000000000000000, 0])
+                    let divisor = U256(from: [.max, 0x8000000000000001, 0, 0])
+                    let (q, r) = a.divRem(divisor: divisor)
+
+                    expect(q).to(equal(U256(from: UInt64.max - 3)))
+                    expect(r).to(equal(U256(from: [.max - 3, 8, 0, 0])))
+                    expect(r < divisor).to(beTrue())
+                    expect(U512(from: q) * U512(from: divisor) + U512(from: r)).to(equal(U512(from: a)))
+                }
+
+                it("adds the divisor back after an overestimated quotient digit") {
+                    // a = 3 * divisor - 1. Only the low limb disproves the estimate of 3.
+                    let a = U256(from: [2, 3, 1 << 63, 1])
+                    let divisor = U256(from: [1, 1, 1 << 63, 0])
+                    let (q, r) = a.divRem(divisor: divisor)
+
+                    expect(q).to(equal(U256(from: 2)))
+                    expect(r).to(equal(U256(from: [0, 1, 1 << 63, 0])))
+                    expect(r < divisor).to(beTrue())
+                    let reconstructed = U512(from: q) * U512(from: divisor) + U512(from: r)
+                    expect(reconstructed).to(equal(U512(from: a)))
                 }
             }
 

@@ -49,7 +49,31 @@ final class U512Spec: QuickSpec {
                     }
                 }
 
-                context("wrong String for conversion") {
+                context("String validation") {
+                    it("rejects signs, whitespace and non-ASCII hex digits") {
+                        let cases: [(hex: String, invalid: String)] = [
+                            ("+1", "+1"), ("-1", "-1"), ("-0", "-0"), ("00+a", "+a"), ("0x+1", "+1"), ("0X+F", "+F"),
+                            (" 1", " 1"), ("1 ", "1 "), ("\t1", "\t1"), ("1\n", "1\n"), ("Ａ1", "Ａ1"), ("é0", "é0"),
+                            ("\u{0301}", "0\u{0301}"), ("\u{200D}", "0\u{200D}"), ("\u{FE0F}", "0\u{FE0F}"),
+                            ("\u{0301}\u{0308}", "0\u{0301}\u{0308}")
+                        ]
+                        for (hex, invalid) in cases {
+                            expect(U512.fromString(hex: hex)).to(beFailure { error in
+                                expect(error).to(equal(.InvalidHexCharacter(invalid)))
+                            }, description: "hex \(hex)")
+                        }
+                    }
+
+                    it("preserves empty, prefixed, odd-length and mixed-case hex") {
+                        for hex in ["", "0x", "0X", "0", "00"] {
+                            expect(U512.fromString(hex: hex)).to(beSuccess(U512.ZERO), description: "hex \(hex)")
+                        }
+
+                        for hex in ["aBc", "0xaBc", "0XaBc", "0AbC"] {
+                            expect(U512.fromString(hex: hex)).to(beSuccess(U512(from: 0xABC)), description: "hex \(hex)")
+                        }
+                    }
+
                     it("too big String") {
                         let res = U512.fromString(hex: String(repeating: "A", count: 129))
                         expect(res).to(beFailure { error in
@@ -205,6 +229,17 @@ final class U512Spec: QuickSpec {
                     let val2 = U512(from: [0xFFFF, 0, 0, 0, 0, 0, 0, 0])
                     expect(0xFFFF).to(equal(val2.getInt))
                 }
+
+                it("saturatingInt") {
+                    let val = U512.fromLittleEndian(from: [
+                        0xF, 1, 2, 3, 0xC1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        0, 0xAC, 2,
+                    ])
+                    expect(val.saturatingInt).to(equal(Int.max))
+
+                    let val2 = U512(from: [0xFFFF, 0, 0, 0, 0, 0, 0, 0])
+                    expect(val2.saturatingInt).to(equal(0xFFFF))
+                }
             }
 
             context("when compare numbers") {
@@ -250,6 +285,31 @@ final class U512Spec: QuickSpec {
                     let val5 = U512(from: [1, 2, 3, 4, 5, 6, 7, 8])
                     let val6 = U512(from: [1, 2, 3, 4, 5, 6, 7, 8])
                     expect(val5 > val6).to(beFalse())
+                }
+
+                it("addition propagates carry through all limbs") {
+                    // l0 = max → carry into l1; l1 = max -> carry into l2; ... ; h3 = max -> final overflow.
+                    let max = U512.MAX
+                    let one = U512(from: [1, 0, 0, 0, 0, 0, 0, 0])
+                    let (sum, overflow) = max.overflowAdd(one)
+                    expect(sum).to(equal(U512.ZERO))
+                    expect(overflow).to(beTrue())
+                }
+
+                it("< exercises every limb-difference path") {
+                    // Each pair differs only at one specific limb position; ensures every short-circuit
+                    // branch in the chained comparison is hit.
+                    let base: [UInt64] = [9, 9, 9, 9, 9, 9, 9, 9]
+                    for limb in 0 ..< 8 {
+                        var lower = base
+                        var higher = base
+                        lower[limb] = 1
+                        higher[limb] = 2
+                        let lo = U512(from: lower)
+                        let hi = U512(from: higher)
+                        expect(lo < hi).to(beTrue())
+                        expect(hi < lo).to(beFalse())
+                    }
                 }
 
                 it("<, > combinations") {

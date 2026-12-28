@@ -2,71 +2,265 @@ name: Swift
 
 on:
   push:
-    branches: [ "master" ]
+    branches: [master]
   pull_request:
-    branches: [ "master" ]
+    branches: [master]
 
-env:
-  ETHTESTS_VERSION: v17.0
-  ETHEREUM_SPEC_TESTS_URL: https://github.com/ethereum/execution-spec-tests/releases/download/v5.4.0/fixtures_stable.tar.gz
+permissions:
+  contents: read
+
+concurrency:
+  group: swift-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  build:
-    runs-on: macos-latest
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      build: ${{ steps.paths.outputs.build }}
+      crypto_tests: ${{ steps.paths.outputs.crypto_tests }}
+      lint: ${{ steps.paths.outputs.lint }}
+      linux: ${{ steps.paths.outputs.linux }}
+      kat: ${{ steps.paths.outputs.kat }}
+      spec: ${{ steps.paths.outputs.spec }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: SwiftyLab/setup-swift@latest
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          swift-version: '6.0'
-
-      - name: Build
-        run: swift build
-
-      - name: Install SwiftLint
-        run: brew install swiftlint
-
-      - name: Run SwiftLint
-        run: swiftlint
-
-      - name: Run tests
-        run: swift test --verbose --enable-code-coverage
-
-      - name: Generate Coverage Report
-        run: |
-          mkdir -p coverage
-          BIN_PATH=$(swift build --show-bin-path)
-          TEST_BUNDLE=$(find "$BIN_PATH" -name "*.xctest" | head -n 1)
-          BINARY_NAME=$(basename "$TEST_BUNDLE" .xctest)
-          BINARY_PATH="$TEST_BUNDLE/Contents/MacOS/$BINARY_NAME"
-          echo "Binary path found: $BINARY_PATH"
-          xcrun llvm-cov export -format="lcov" "$BINARY_PATH" \
-            -instr-profile="$BIN_PATH/codecov/default.profdata" \
-            -ignore-filename-regex="\.build|Tests" \
-            > coverage/lcov.info
-          ls -la coverage/lcov.info
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v4
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        name: Select checks for changed files
         env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+        run: |
+          select_all() { build=true; linux=true; lint=true; crypto_tests=true; kat=true; spec=true; }
+          # Prefixes each workflow line with its job, or with "workflow" outside the jobs.
+          label_jobs() {
+            awk '/^[^ #]/ { job = "workflow" } /^jobs:/ { jobs = 1 }
+                 jobs && /^  [A-Za-z0-9_-]+:$/ { job = substr($1, 1, length($1) - 1) } { print job, $0 }'
+          }
+
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            BASE=$(git merge-base "$BASE" "$HEAD_SHA") || BASE=
+          fi
+
+          select_all
+          # An unavailable diff keeps all checks enabled. Renames check both paths.
+          if [[ -n "$BASE" && -n "$HEAD_SHA" ]] &&
+              git diff --no-renames --name-only -z "$BASE..$HEAD_SHA" -- > "$RUNNER_TEMP/paths"; then
+            build=false
+            linux=false
+            lint=false
+            crypto_tests=false
+            kat=false
+            spec=false
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                .swiftlint.yml|.swiftformat|.github/ci/check-swift-conditions.swift) lint=true ;;
+                README.md|CONTRIBUTING.md|CHANGELOG.md|TODO.md|LICENSE|docs/*|.github/logo*.png|.coderabbit.yaml|.spi.yml|.gitignore) ;;
+                Tests/InterpreterTests/*|Tests/PrimitiveTypesTests/*) build=true; lint=true ;;
+                Sources/Interpreter/*) build=true; linux=true; lint=true; spec=true ;;
+                Sources/EthereumSpecTests/*) build=true; linux=true; lint=true; spec=true ;;
+                Tests/EthereumSpecTestsTests/*) build=true; lint=true ;;
+                .github/ci/consumer/*) linux=true; lint=true ;;
+                .codecov.yml) build=true; crypto_tests=true ;;
+                .github/ci/test-macos.swift) build=true; lint=true; crypto_tests=true ;;
+                Tests/EVMCryptoTests/*) build=true; lint=true; crypto_tests=true; kat=true ;;
+                .github/workflows/swift.yaml)
+                  jobs=$(diff <(git show "$BASE:$path" | label_jobs) <(git show "$HEAD_SHA:$path" | label_jobs) |
+                    sed -n 's/^[<>] \([^ ]*\).*/\1/p' | sort -u) || true
+                  for job in ${jobs:-workflow}; do
+                    case "$job" in
+                      lint) lint=true ;;
+                      linux) linux=true ;;
+                      ethereum-spec-tests) spec=true ;;
+                      build) build=true; crypto_tests=true ;;
+                      # The Keccak job starts only after a successful build.
+                      keccak) build=true; crypto_tests=true; kat=true ;;
+                      *) select_all ;;
+                    esac
+                  done
+                  ;;
+                *) select_all ;;
+              esac
+            done < "$RUNNER_TEMP/paths"
+          fi
+          printf 'build=%s\nlint=%s\nkat=%s\nlinux=%s\n' "$build" "$lint" "$kat" "$linux" >> "$GITHUB_OUTPUT"
+          echo "spec=$spec" >> "$GITHUB_OUTPUT"
+          echo "crypto_tests=$crypto_tests" >> "$GITHUB_OUTPUT"
+
+  lint:
+    name: Lint Swift
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: swift:6.2.4-noble@sha256:27e5cc21c07d96c69772d5ac5051c96fbb5c0ea4732ffcc598f173d8a29e4670
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          files: coverage/lcov.info
+          persist-credentials: false
+      - name: Check Swift conditions
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          resources=$(swift -print-target-info | sed -n 's/^ *"runtimeResourcePath": "\(.*\)"/\1/p')
+          host="${resources:?Cannot locate Swift toolchain resources}/host"
+          git ls-files -z -- '*.swift' | xargs -0 swift -I "$host" -L "$host" -lSwiftParser -lSwiftSyntax \
+            .github/ci/check-swift-conditions.swift
+      - name: SwiftLint
+        uses: docker://ghcr.io/realm/swiftlint@sha256:f47e083201e47a136cda5ae847595bfe00226c444ca226fa74fa5dc648a9b057 # 0.65.1
+        with:
+          args: lint --strict --no-cache
+
+  linux:
+    name: Build Linux client
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: swift:6.2.4-noble@sha256:27e5cc21c07d96c69772d5ac5051c96fbb5c0ea4732ffcc598f173d8a29e4670
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build a client of all three library products
+        working-directory: .github/ci/consumer
+        run: |
+          cp ../../../Package.resolved .
+          swift build -c debug
+          swift build -c release
+          "$(swift build -c debug --show-bin-path)/Consumer"
+      - name: Build and run the client with Musl
+        working-directory: .github/ci/consumer
+        env:
+          # The static Linux SDK must match the container's Swift version.
+          SDK_URL: https://download.swift.org/swift-6.2.4-release/static-sdk/swift-6.2.4-RELEASE/swift-6.2.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+          SDK_CHECKSUM: 24bdf84495dd31a6de2eb679647c1982b747bfbfe1a2060c779d84dcecd902a4
+        run: |
+          swift sdk install "$SDK_URL" --checksum "$SDK_CHECKSUM"
+          swift build -c debug --swift-sdk x86_64-swift-linux-musl
+          "$(swift build -c debug --swift-sdk x86_64-swift-linux-musl --show-bin-path)/Consumer"
+      - name: Build TinyKeccak with full tracing
+        run: swift build -c debug --enable-all-traits
+
+  build:
+    name: Test macOS - ${{ matrix.backend }}
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: ${{ fromJSON(needs.changes.outputs.crypto_tests == 'true' && '["CryptoSwift","TinyKeccak"]' || '["CryptoSwift"]') }}
+    env:
+      BACKEND: ${{ matrix.backend }}
+      EVM_RUN_CRYPTO_TESTS: ${{ needs.changes.outputs.crypto_tests }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Identify toolchain
+        id: config
+        run: |
+          { xcodebuild -version; swift --version; xcrun --show-sdk-path; pwd; echo "${ImageVersion:-}"; } | tee "$RUNNER_TEMP/toolchain"
+          echo "toolchain=$(shasum -a 256 "$RUNNER_TEMP/toolchain" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM debug build
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            .build/artifacts
+            .build/build.db
+            .build/checkouts
+            .build/repositories
+            .build/workspace-state.json
+            .build/*/debug/*
+            !.build/*/debug/codecov
+            !.build/*/debug/index
+          key: debug-v1-${{ runner.arch }}-${{ steps.config.outputs.toolchain }}-${{ matrix.backend }}-${{ hashFiles('Package.swift', 'Package.resolved', '.github/workflows/swift.yaml', '.github/ci/test-macos.swift') }}-${{ hashFiles('Sources/**', 'Tests/**') }}
+          restore-keys: |
+            debug-v1-${{ runner.arch }}-${{ steps.config.outputs.toolchain }}-${{ matrix.backend }}-${{ hashFiles('Package.swift', 'Package.resolved', '.github/workflows/swift.yaml', '.github/ci/test-macos.swift') }}-
+
+      # The modes share one runner. A failed mode fails the job without hiding the others.
+      - name: Test without tracing
+        run: swift .github/ci/test-macos.swift off
+      - name: Test with basic tracing
+        if: ${{ !cancelled() }}
+        run: swift .github/ci/test-macos.swift basic Tracing
+      - name: Test with full tracing
+        if: ${{ !cancelled() }}
+        run: swift .github/ci/test-macos.swift full TraceCallTrace,TraceGasCalculation,TraceStackInOut,TraceHideUnchanged,TraceHideMemory,TraceHideStack,TraceHideStorage,TraceStorageHexValue,TraceOpcodeHexValue
+
+      - name: Upload LCOV
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/off.info,coverage/basic.info,coverage/full.info
+          disable_search: true
           flags: swift
-          name: codecov-umbrella
+          name: ${{ matrix.backend }}
           fail_ci_if_error: true
 
-  ethereum-spec-tests:
+  keccak:
+    name: Test Keccak-256 - 1 GiB - ${{ matrix.backend }}
+    needs: [changes, build]
+    if: needs.changes.outputs.kat == 'true'
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [CryptoSwift, TinyKeccak]
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: SwiftyLab/setup-swift@latest
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          swift-version: '6.0'
+          persist-credentials: false
+      - name: Run release Keccak vector
+        env:
+          BACKEND: ${{ matrix.backend }}
+          EVM_KECCAK_EXTREMELY_LONG_KAT: "1"
+        run: |
+          set -euo pipefail
+          case "${BACKEND:-}" in
+            CryptoSwift) flags=(--disable-default-traits) ;;
+            TinyKeccak) flags=(--traits TinyKeccak) ;;
+            *) echo "::error::BACKEND must be CryptoSwift or TinyKeccak"; exit 1 ;;
+          esac
+          # The test targets contain @testable imports.
+          swift build -c release --build-tests -Xswiftc -enable-testing "${flags[@]}"
+          bin=$(swift build -c release --show-bin-path "${flags[@]}")
+          # The native build system links all test targets into one bundle; Swift Build gives each its own.
+          bundle="$bin/SwiftEVMPackageTests.xctest"
+          if [[ ! -d "$bundle" ]]; then bundle="$bin/EVMCryptoTests.xctest"; fi
+          xcrun xctest -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$bundle" \
+            2>&1 | tee "$RUNNER_TEMP/keccak.log"
+          grep -E "^Test Case '.*Keccak256OneGiBSpec .*matches ExtremelyLongMsgKAT_256 for one GiB.* passed" "$RUNNER_TEMP/keccak.log"
+
+  ethereum-spec-tests:
+    name: Run Ethereum fixtures
+    needs: changes
+    if: needs.changes.outputs.spec == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: swift:6.2.4-noble@sha256:27e5cc21c07d96c69772d5ac5051c96fbb5c0ea4732ffcc598f173d8a29e4670
+    env:
+      ETHTESTS_VERSION: v17.0
+      ETHEREUM_SPEC_TESTS_URL: https://github.com/ethereum/execution-spec-tests/releases/download/v5.4.0/fixtures_stable.tar.gz
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Checkout ethereum/tests
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          persist-credentials: false
           repository: ethereum/tests
           path: ethtests
           ref: ${{ env.ETHTESTS_VERSION }}
@@ -75,7 +269,7 @@ jobs:
 
       - name: Download Ethereum spec tests fixtures
         run: |
-          curl -L "${{ env.ETHEREUM_SPEC_TESTS_URL }}" -o ethereum-spec-tests.tar.gz
+          curl -fL "${{ env.ETHEREUM_SPEC_TESTS_URL }}" -o ethereum-spec-tests.tar.gz
           mkdir ethereum-spec-tests
           tar -xzf ethereum-spec-tests.tar.gz -C ethereum-spec-tests
 
@@ -104,3 +298,25 @@ jobs:
             ethtests/LegacyTests/Constantinople/VMTests/vmSha3Test \
             ethtests/LegacyTests/Constantinople/VMTests/vmSystemOperations \
             ethtests/LegacyTests/Constantinople/VMTests/vmTests
+
+  result:
+    name: Verify CI results
+    needs: [changes, lint, linux, build, keccak, ethereum-spec-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require each selected check to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            def expected($flag): {"true":"success", "false":"skipped"}[$flag];
+            .changes.outputs as $want |
+            .changes.result == "success" and
+            .lint.result   == expected($want.lint) and
+            .linux.result  == expected($want.linux) and
+            .build.result  == expected($want.build) and
+            .keccak.result == expected($want.kat) and
+            .["ethereum-spec-tests"].result == expected($want.spec)
+          ' <<< "$RESULTS"

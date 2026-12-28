@@ -1,110 +1,12 @@
 /// `BigUInt` arithmetic operations.
-public extension BigUInt {
-    /// Performs an overflow addition operation with the given value.
-    ///
-    /// - Parameter value: The value to be added.
-    ///
-    /// - Returns: A tuple containing the result of the addition and a boolean value indicating whether an overflow occurred.
-    func overflowAdd(_ value: Self) -> (Self, Bool) {
-        var result = [UInt64](repeating: 0, count: self.BYTES.count)
-        var carry = false
-
-        for i in 0 ..< self.BYTES.count {
-            let sum = self.BYTES[i].addingReportingOverflow(value.BYTES[i])
-            let total = sum.partialValue.addingReportingOverflow(carry ? 1 : 0)
-
-            result[i] = total.partialValue
-            carry = sum.overflow || total.overflow
-        }
-        let isOverflow = carry
-        return (Self(from: result), isOverflow)
-    }
-
-    /// Performs an overflow subtraction operation on the current value with the given value.
-    ///
-    /// - Parameter value: The value to subtract from the current value.
-    ///
-    /// - Returns: A tuple containing the result of the subtraction operation and a boolean value indicating whether an overflow occurred.
-    func overflowSub(_ value: Self) -> (Self, Bool) {
-        var result = [UInt64](repeating: 0, count: self.BYTES.count)
-        var borrow = false
-
-        for i in 0 ..< self.BYTES.count {
-            let sub = self.BYTES[i].subtractingReportingOverflow(value.BYTES[i])
-            let total = sub.partialValue.subtractingReportingOverflow(borrow ? 1 : 0)
-            result[i] = total.partialValue
-            borrow = sub.overflow || total.overflow
-        }
-        let isOverflow = borrow
-        return (Self(from: result), isOverflow)
-    }
-
-    /// Performs an overflow multiplication operation with the given value.
-    ///
-    /// Algorithm based on `mac` (multiply-accumulate) operation. It's optimised to avoid
-    /// redundant operations with matrix. In common cases multiplication is `2*Width`. For
-    /// 256-bit, in common cases result will be 512-bit - `high` and `low` part. `Low` contains
-    /// result itself, `high` contains overflowed number. We've optimised the algorithm to return only `Width`,
-    /// itself, to avoid redundant calculations, and just calculating `overflow` flag.
-    ///
-    /// - Parameter value: The value to be multiplying.
-    ///
-    /// - Returns: A tuple containing the result of the operation and a boolean value indicating whether an overflow occurred.
-    @inline(__always)
-    func overflowMul(_ value: Self) -> (Self, Bool) {
-        var result = [UInt64](repeating: 0, count: 2 * self.BYTES.count)
-
-        // Matrix multiplication
-        for i in 0 ..< self.BYTES.count {
-            var carry: UInt64 = 0
-            for j in 0 ..< self.BYTES.count {
-                carry = Self.mac(&result[i + j], self.BYTES[i], value.BYTES[j], carry)
-            }
-            result[i + self.BYTES.count] = carry
-        }
-        let isOverflow = result[self.BYTES.count ..< 2 * self.BYTES.count].contains { $0 != 0 }
-        let lowResult = Array(result[0 ..< self.BYTES.count])
-        return (Self(from: lowResult), isOverflow)
-    }
-
-    /// Performs multiplication operation with the given value without overflow check.
-    ///
-    /// Algorithm base on `mac` (multiply-accumulate) operation. It's optimised to avoid
-    /// redundant operations with matrix. In common cases multiplication `2*Width`. For
-    /// 256-bit in common cases result will be 512-bit - `high` and `low` part. `Low` contains
-    /// result itself, `high` contains overflowed number. We're optimized algorithm to return only `Width`,
-    /// itself, to avoid redundant calculations, but for that we can't correctly calculate overflow status (for that
-    /// we should perform full multiplication).
-    ///
-    /// - Parameter value: The value to be multiplying.
-    ///
-    /// - Returns: The result of the multiplication (overflow is discarded).
-    @inline(__always)
-    func mul(_ value: Self) -> Self {
-        var result = [UInt64](repeating: 0, count: self.BYTES.count)
-
-        // Matrix multiplication
-        for i in 0 ..< self.BYTES.count {
-            var carry: UInt64 = 0
-            // Restrict multiplication operations to `Self.numberBase` and carry overflow status.
-            for j in 0 ... (self.BYTES.count - 1 - i) {
-                carry = Self.mac(&result[i + j], self.BYTES[i], value.BYTES[j], carry)
-            }
-        }
-        return Self(from: result)
-    }
-
-    ///  Calculates the multiply-accumulate operation.
-    ///
-    ///  - Parameters:
-    ///     - lhs: The left-hand side value to be updated with the result.
-    ///     - a: The first operand of the multiplication.
-    ///     - b: The second operand of the multiplication.
-    ///     - carry: The carry value to be added.
-    ///
-    ///  - Returns: The result of the multiply-accumulate operation.
-    @inline(__always)
-    internal static func mac(_ lhs: inout UInt64, _ a: UInt64, _ b: UInt64, _ carry: UInt64) -> UInt64 {
+///
+/// Concrete types implement the arithmetic needed by the EVM on stored fields.
+/// Generic division materializes each operand once and runs Knuth on limb arrays.
+extension BigUInt {
+    /// Multiply-accumulate primitive: `lhs += a*b + carry`, returns the high carry.
+    /// Used by per-type multiplication implementations.
+    @inlinable @inline(__always)
+    static func mac(_ lhs: inout UInt64, _ a: UInt64, _ b: UInt64, _ carry: UInt64) -> UInt64 {
         let (productHigh, productLow) = a.multipliedFullWidth(by: b)
         let (sumLow1, carry1) = productLow.addingReportingOverflow(carry)
         let (sumLow2, carry2) = sumLow1.addingReportingOverflow(lhs)
@@ -112,64 +14,59 @@ public extension BigUInt {
         return productHigh &+ (carry1 ? 1 : 0) &+ (carry2 ? 1 : 0)
     }
 
-    /// Returns the least number of bits needed to represent the number
-    private func leastNumber() -> Int {
-        guard let index = BYTES.lastIndex(where: { $0 > 0 }) else {
-            return 0
-        }
-        return (0x40 * (index + 1)) - BYTES[index].leadingZeroBitCount
-    }
-
-    /// Returns the least number of words needed to represent the nonzero number
-    private func leastNumberOfWords(bits: Int) -> Int {
-        1 + (bits - 1) / 64
-    }
-
-    /// Computes the quotient and remainder of dividing this value by `rhs`.
-    ///
-    /// - Parameter rhs: The divisor.
-    /// - Returns: A tuple containing:
-    ///   - quotient: The integer quotient of `self / rhs`.
-    ///   - remainder: The remainder of `self % rhs`.
+    /// Divides unsigned magnitudes, materializing each operand once.
     /// - Precondition: `rhs` must not be zero.
-    /// - Note: If `rhs == 1`, returns `(self, .ZERO)`.
-    /// - Note: If `rhs` is larger than `self`, returns `(.ZERO, self)`.
-    /// - Note: Uses a small-word division path when `rhs` fits in `UInt64`, otherwise falls back to Knuth’s long division.
     func divMod(_ rhs: Self) -> (quotient: Self, remainder: Self) {
         precondition(!rhs.isZero, "Division by zero")
-        if rhs == Self(from: 1) {
-            return (self, Self.ZERO)
+        let (quotient, remainder) = Self.divMod(BYTES, rhs.BYTES)
+        return (Self(from: quotient), Self(from: remainder))
+    }
+
+    /// Divides equal-width, little-endian arrays; the divisor is nonzero.
+    private static func divMod(_ u: [UInt64], _ v: [UInt64]) -> (quotient: [UInt64], remainder: [UInt64]) {
+        let uBits = Self.leastNumber(u)
+        let vBits = Self.leastNumber(v)
+        if vBits == 1 {
+            return (u, [UInt64](repeating: 0, count: u.count))
         }
-
-        let lhsLeastNumber = self.leastNumber()
-        let rhsLeastNumber = rhs.leastNumber()
-
         // Early return in case we are dividing by a larger number than us
-        if lhsLeastNumber < rhsLeastNumber {
-            return (Self.ZERO, self)
+        if uBits < vBits {
+            return ([UInt64](repeating: 0, count: u.count), u)
+        }
+        if vBits <= 64 {
+            return Self.divModSmall(u, v[0])
         }
 
-        if rhsLeastNumber <= 64 {
-            return self.divModSmall(other: rhs.BYTES[0])
-        }
+        // divisor limbs
+        let n = 1 + (vBits - 1) / 64
+        // extra dividend limbs
+        let m = 1 + (uBits - 1) / 64 - n
 
-        let lhsWord = self.leastNumberOfWords(bits: lhsLeastNumber)
-        let rhsWord = self.leastNumberOfWords(bits: rhsLeastNumber)
-        var rhs = rhs
-        return self.divModKnuth(v: &rhs, n: rhsWord, m: lhsWord - rhsWord)
+        return Self.divModKnuth(u, v, n: n, m: m)
     }
 
-    /// Adds two slices of UInt64 and updates the first slice.
-    /// - Parameters:
-    ///   - a: The first slice to be mutated.
-    ///   - b: The second slice to be added.
-    /// - Returns: A boolean indicating whether there was an overflow.
+    /// Returns the least number of bits needed to represent the number (`0` for zero).
+    private static func leastNumber(_ a: [UInt64]) -> Int {
+        guard let index = a.lastIndex(where: { $0 > 0 }) else {
+            return 0
+        }
+        return 64 * (index + 1) - a[index].leadingZeroBitCount
+    }
+
+    /// Adds up to `to` limbs, returning the carry beyond the selected slice.
     static func addSlice(a: inout [UInt64], from: Int, b: borrowing [UInt64], to: Int) -> Bool {
-        self.binopSlice(a: &a, from: from, b: b, to: to, binop: { x, y in x.addingReportingOverflow(y) })
+        var carry = false
+        for i in 0 ..< min(a.count - from, b.count, to) {
+            let (sum, c0) = a[from + i].addingReportingOverflow(b[i])
+            let (value, c1) = sum.addingReportingOverflow(carry ? 1 : 0)
+            a[from + i] = value
+            carry = c0 || c1
+        }
+        return carry
     }
 
-    /// Add v to u[j..<j + n]
-    static func carryAddSlice(carry: Bool, q_hat: inout UInt64, a: inout [UInt64], from: Int, b: borrowing [UInt64], to: Int) { // // swiftlint:disable:this function_parameter_count
+    /// D6: restore the divisor after an overestimated quotient digit.
+    static func carryAddSlice(carry: Bool, q_hat: inout UInt64, a: inout [UInt64], from: Int, b: borrowing [UInt64], to: Int) { // swiftlint:disable:this function_parameter_count
         if carry {
             q_hat -= 1
             let c = Self.addSlice(a: &a, from: from, b: b, to: to)
@@ -177,130 +74,84 @@ public extension BigUInt {
         }
     }
 
-    /// Subtracts the second slice from the first slice.
-    /// - Parameters:
-    ///   - a: The first slice to be mutated.
-    ///   - b: The second slice to be subtracted.
-    /// - Returns: A boolean indicating whether there was a borrow.
-    static func subSlice(a: inout [UInt64], from: Int, b: borrowing [UInt64], to: Int) -> Bool {
-        self.binopSlice(a: &a, from: from, b: b, to: to, binop: { x, y in x.subtractingReportingOverflow(y) })
-    }
-
-    /// Performs a binary operation on two slices of UInt64.
-    ///
-    /// It performs `zip` operation for to arrays.
-    /// Intersection of two ranges without going beyond each range for arrays.
-    ///
-    /// - Parameters:
-    ///   - a: The first slice to be mutated.
-    ///   - b: The second slice.
-    ///   - binop: A binary operation that takes two UInt64s and returns a tuple of (result, overflow).
-    /// - Returns: A boolean indicating whether there was an overflow.
-    private static func binopSlice(a: inout [UInt64], from: Int, b: borrowing [UInt64], to: Int, binop: (UInt64, UInt64) -> (UInt64, Bool)) -> Bool {
-        var carry = false
-        // Check correct range for zip operation.
-        let endIndex = min(a.count - from, b.count, to)
-        // Perform zip operation and calculations. The range.
-        // Intersection of two ranges without going beyond each range for arrays.
-        for i in 0 ..< endIndex {
-            let (result, c) = Self.binopCarry(a[from + i], b[i], carry, binop)
-            a[from + i] = result
-            carry = c
-        }
-        return carry
-    }
-
-    /// Performs a binary operation with carry.
-    private static func binopCarry(_ a: UInt64, _ b: UInt64, _ c: Bool, _ binop: (UInt64, UInt64) -> (UInt64, Bool)) -> (UInt64, Bool) {
-        let (res1, overflow1) = b.addingReportingOverflow(c ? 1 : 0)
-        let (res2, overflow2) = binop(a, res1)
-        return (res2, overflow1 || overflow2)
-    }
-
-    /// Returns the quotient and remainder of dividing a 128-bit number (hi << 64 + lo) by a 64-bit y.
-    /// Assumes that `hi < y`.
+    /// Divides `(hi << 64) | lo` by `y`. Requires `hi < y`, so the quotient fits in UInt64.
     static func divModWord(hi: UInt64, lo: UInt64, y: UInt64) -> (quotient: UInt64, remainder: UInt64) {
-        DivModUtils.divModWord(hi: hi, lo: lo, y: y)
+        y.dividingFullWidth((high: hi, low: lo))
     }
 
-    /// Multiply UInt64 with carry
-    private static func mulUInt64(_ a: UInt64, _ b: UInt64, _ carry: UInt64) -> (UInt64, UInt64) {
-        let res = (U128(from: a) * U128(from: b)) + U128(from: carry)
-        return (res.BYTES[0], res.BYTES[1])
-    }
-
-    /// Overflowing multiplication by Uint64.
-    /// Returns the result and carry.
-    private func overflowMulUInt64(by value: UInt64) -> (Self, UInt64) {
+    /// Subtracts q*v from n+1 dividend limbs without a temporary product.
+    private static func subMul(_ u: inout [UInt64], at j: Int, _ v: [UInt64], count n: Int, by q: UInt64) -> Bool {
         var carry: UInt64 = 0
-        var result = [UInt64](repeating: 0, count: self.BYTES.count)
-        for i in 0 ..< self.BYTES.count {
-            let (res, c) = Self.mulUInt64(self.BYTES[i], value, carry)
-            result[i] = res
-            carry = c
+        var borrow = false
+        for i in 0 ..< n {
+            let (hi, lo) = v[i].multipliedFullWidth(by: q)
+            let (low, overflow) = lo.addingReportingOverflow(carry)
+            // A word product plus a word carry fits in two words.
+            carry = hi + (overflow ? 1 : 0)
+            let (difference, b0) = u[j + i].subtractingReportingOverflow(low)
+            let (value, b1) = difference.subtractingReportingOverflow(borrow ? 1 : 0)
+            u[j + i] = value
+            borrow = b0 || b1
         }
-        return (Self(from: result), carry)
+        let (difference, b0) = u[j + n].subtractingReportingOverflow(carry)
+        let (value, b1) = difference.subtractingReportingOverflow(borrow ? 1 : 0)
+        u[j + n] = value
+        return b0 || b1
     }
 
-    /// Full multiplication by UInt64.
-    private func fullMulUInt64(by: UInt64) -> [UInt64] {
-        var res = [UInt64](repeating: 0, count: self.BYTES.count + 1)
-        let (prod, carry) = self.overflowMulUInt64(by: by)
-        res.replaceSubrange(0 ..< self.BYTES.count, with: prod.BYTES)
-        res[self.BYTES.count] = carry
+    /// `a << shift` for `0 <= shift < 64`; bits shifted out of the top limb are dropped.
+    private static func shiftLeft(_ a: [UInt64], _ shift: Int) -> [UInt64] {
+        var res = a.map { $0 << shift }
+        if shift > 0 {
+            for i in 1 ..< a.count {
+                res[i] |= a[i - 1] >> (64 - shift)
+            }
+        }
         return res
     }
 
-    /// Full shift right of an array of UInt64 by `shift` bits.
-    private static func fullShr(_ u: borrowing [UInt64], _ shift: Int) -> Self {
-        let n_words = u.count - 1
-        var resWords = [UInt64](repeating: 0, count: n_words)
-
-        for i in 0 ..< n_words {
-            resWords[i] = u[i] >> shift
-        }
+    /// `a >> shift` for `0 <= shift < 64`, narrowed by one limb (the top limb is always zero here).
+    private static func shiftRight(_ a: [UInt64], _ shift: Int) -> [UInt64] {
+        var res = (0 ..< a.count - 1).map { a[$0] >> shift }
         if shift > 0 {
-            for i in 1 ... n_words {
-                resWords[i - 1] |= u[i] << (64 - shift)
+            for i in 0 ..< res.count {
+                res[i] |= a[i + 1] << (64 - shift)
             }
         }
-
-        return Self(from: resWords)
+        return res
     }
 
-    /// Division and modulus by small UInt64 number.
-    private func divModSmall(other: UInt64) -> (quotient: Self, remainder: Self) {
+    /// Division and modulus by a single limb.
+    private static func divModSmall(_ u: [UInt64], _ d: UInt64) -> (quotient: [UInt64], remainder: [UInt64]) {
         var rem: UInt64 = 0
-        var quotient = [UInt64](repeating: 0, count: self.BYTES.count)
-        for i in stride(from: quotient.count - 1, through: 0, by: -1) {
-            let (q, r) = Self.divModWord(hi: rem, lo: self.BYTES[i], y: other)
+        var quotient = [UInt64](repeating: 0, count: u.count)
+        for i in stride(from: u.count - 1, through: 0, by: -1) {
+            let (q, r) = Self.divModWord(hi: rem, lo: u[i], y: d)
             quotient[i] = q
             rem = r
         }
-
-        return (Self(from: quotient), Self(from: rem))
+        var remainder = [UInt64](repeating: 0, count: u.count)
+        remainder[0] = rem
+        return (quotient, remainder)
     }
 
     /// See Knuth, TAOCP, Volume 2, section 4.3.1, Algorithm D.
-    func divModKnuth(v: inout Self, n: Int, m: Int) -> (quotient: Self, remainder: Self) {
+    /// `n` is the number of divisor limbs, `m` the number of extra dividend limbs.
+    private static func divModKnuth(_ u0: [UInt64], _ v0: [UInt64], n: Int, m: Int) -> (quotient: [UInt64], remainder: [UInt64]) {
         // D1.
         // Make sure 64th bit in v's highest word is set.
-        // If we shift both self and v, it won't affect the quotient
+        // If we shift both u and v, it won't affect the quotient
         // and the remainder will only need to be shifted back.
-        let shift = v.BYTES[n - 1].leadingZeroBitCount
-        v = v << shift
+        let shift = v0[n - 1].leadingZeroBitCount
+        let v = Self.shiftLeft(v0, shift)
 
-        // u will store the remainder (shifted)
-        var u = [UInt64](repeating: 0, count: self.BYTES.count + 1)
-        let u_lo = self.BYTES[0] << shift
-        let u_hi = self >> (64 - shift)
-        u[0] = u_lo
-        u.replaceSubrange(1 ..< u.count, with: u_hi.BYTES)
+        // u will store the remainder (shifted); one extra limb holds the bits shifted out.
+        var u = Self.shiftLeft(u0 + [0], shift)
 
         // quotient
-        var q = [UInt64](repeating: 0, count: self.BYTES.count)
-        let v_n_1 = v.BYTES[n - 1]
-        let v_n_2 = v.BYTES[n - 2]
+        var q = [UInt64](repeating: 0, count: u0.count)
+        let v_n_1 = v[n - 1]
+        let v_n_2 = v[n - 2]
 
         // D2. D7.
         // iterate from m downto 0
@@ -318,8 +169,7 @@ public extension BigUInt {
                 // this loop takes at most 2 iterations
                 while true {
                     // Check if q_hat * v_n_2 > b * r_hat + u[j+n-2]
-                    let product = U128(from: temp_q_hat) * U128(from: v_n_2)
-                    let (lo, hi) = (product.BYTES[0], product.BYTES[1])
+                    let (hi, lo) = temp_q_hat.multipliedFullWidth(by: v_n_2)
                     if (hi, lo) <= (r_hat, u[j + n - 2]) {
                         break
                     }
@@ -328,7 +178,9 @@ public extension BigUInt {
                     let (new_r_hat, overflow) = r_hat.addingReportingOverflow(v_n_1)
                     r_hat = new_r_hat
                     // if r_hat overflowed, we're done
-                    if overflow { break }
+                    if overflow {
+                        break
+                    }
                 }
                 q_hat = temp_q_hat
             } else {
@@ -343,147 +195,26 @@ public extension BigUInt {
             // D4.
             // let's assume optimistically q_hat == q_j
             // subtract (q_hat * v) from u[j..]
-            let q_hat_v = v.fullMulUInt64(by: q_hat)
-            // u[j..] -= q_hat_v;
-            let c = Self.subSlice(a: &u, from: j, b: q_hat_v, to: n + 1)
+            let c = Self.subMul(&u, at: j, v, count: n, by: q_hat)
 
             // D6.
             // Actually, q_hat == q_j + 1 and u[j..] has overflowed
             // Highly unlikely ~ (1 / 2^63)
             //
             // Add v to u[j..<j + n]
-            Self.carryAddSlice(carry: c, q_hat: &q_hat, a: &u, from: j, b: v.BYTES, to: n)
+            Self.carryAddSlice(carry: c, q_hat: &q_hat, a: &u, from: j, b: v, to: n)
 
             // D5.
             q[j] = q_hat
         }
 
         // D8.
-        let remainder = Self.fullShr(u, shift)
-
-        return (Self(from: q), remainder)
+        return (q, Self.shiftRight(u, shift))
     }
 
-    /// Performs an optimized long division of a fixed-bit unsigned integer by another fixed-bit unsigned integer with same length.
-    ///
-    /// This function divides a fixed-bit numerator by a fixed-bit divisor, both represented as arrays of four `UInt64` values
-    /// (little-endian order), and returns the quotient and remainder as arrays of `UInt64`.
-    ///
-    /// - Parameters:
-    ///   - self: An array of four `UInt64` values representing the fixed-bit numerator (dividend),
-    ///   - divisor: An array of four `UInt64` values representing the fixed-bit divisor, with same length to `self`.
-    ///
-    /// - Returns: A tuple containing:
-    ///   - `quotient`: An array of four `UInt64` values representing the fixed-bit quotient of the `division`.
-    ///   - `remainder`: An array of four `UInt64` values representing the fixed-bit `remainder` after the division.
-    ///
-    /// - Precondition:
-    ///   - The `divisor` must not be zero.
-    ///   - Both `self` and `divisor` arrays must have exactly same length of elements.
-    ///
-    /// - Note:
-    ///   - The function operates on little-endian representations of the numbers. Ensure that the least significant word is at index `0`
-    ///     and the most significant word is at index `Count-1`.
-    ///
-    /// - Complexity: O(1), since it operates on fixed-size arrays.
+    /// Returns the unsigned quotient and remainder. The divisor must be nonzero.
     @inline(__always)
-    func divRem(divisor: Self) -> (quotient: Self, remainder: Self) {
+    public func divRem(divisor: Self) -> (quotient: Self, remainder: Self) {
         self.divMod(divisor)
-    }
-
-    /// Adds two values of the same type together and returns the result.
-    ///
-    /// - Parameters:
-    ///   - lhs: The left-hand side value to be added.
-    ///   - rhs: The right-hand side value to be added.
-    ///
-    /// - Returns: The sum of the two values.
-    static func + (lhs: Self, rhs: Self) -> Self {
-        let (result, _) = lhs.overflowAdd(rhs)
-        return result
-    }
-
-    /// Performs `addition` and updates the left-hand side with the result.
-    ///
-    /// - Parameters:
-    ///   - lhs: The left-hand side value to be modified.
-    ///   - rhs: The right-hand side value to be operated.
-    static func += (lhs: inout Self, rhs: Self) {
-        lhs = lhs + rhs
-    }
-
-    /// Subtracts two values of the same type.
-    ///
-    /// - Parameters:
-    ///   - lhs: The value to subtract from.
-    ///   - rhs: The value to subtract.
-    ///
-    /// - Returns: The result of subtracting `rhs` from `lhs`.
-    static func - (lhs: Self, rhs: Self) -> Self {
-        let (result, _) = lhs.overflowSub(rhs)
-        return result
-    }
-
-    /// Performs subtraction and updates the left-hand side with the result.
-    ///
-    /// - Parameters:
-    ///   - lhs: The left-hand side value to be modified.
-    ///   - rhs: The right-hand side value to be operated.
-    static func -= (lhs: inout Self, rhs: Self) {
-        lhs = lhs - rhs
-    }
-
-    /// Multiply two values of the same type.
-    ///
-    ///   - lhs: The left-hand side value to be multiplied.
-    ///   - rhs: The right-hand side value to be multiplied.
-    ///
-    /// - Returns: The multiply of the two values.
-    static func * (lhs: Self, rhs: Self) -> Self {
-        lhs.mul(rhs)
-    }
-
-    /// Performs `multiply` and updates the left-hand side with the result.
-    ///
-    /// - Parameters:
-    ///   - lhs: The left-hand side value to be modified.
-    ///   - rhs: The right-hand side value to be operated.
-    static func *= (lhs: inout Self, rhs: Self) {
-        lhs = lhs * rhs
-    }
-
-    /// Division of two values of the same type.
-    ///
-    ///   - lhs: The left-hand side value to be div.
-    ///   - rhs: The right-hand side value to be div.
-    ///
-    /// - Returns: The division of the two values.
-    static func / (lhs: Self, rhs: Self) -> Self {
-        let (result, _) = lhs.divRem(divisor: rhs)
-        return result
-    }
-
-    /// Performs `div` and updates the left-hand side with the result.
-    ///
-    /// - Parameters:
-    ///   - lhs: The left-hand side value to be modified.
-    ///   - rhs: The right-hand side value to be operated.
-    static func /= (lhs: inout Self, rhs: Self) {
-        lhs = lhs / rhs
-    }
-
-    /// Remainder of two values of the same type.
-    static func % (lhs: Self, rhs: Self) -> Self {
-        let (_, result) = lhs.divRem(divisor: rhs)
-        return result
-    }
-
-    /// Performs `rem` and updates the left-hand side with the result.
-    ///
-    /// - Parameters:
-    ///   - lhs: The left-hand side value to be modified.
-    ///   - rhs: The right-hand side value to be operated.
-    static func %= (lhs: inout Self, rhs: Self) {
-        lhs = lhs % rhs
     }
 }

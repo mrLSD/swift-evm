@@ -13,8 +13,7 @@ final class MemoryStateMetadataSpec: QuickSpec {
 
             context("Initialization") {
                 it("initializes with Berlin hardfork (accessed data enabled)") {
-                    let gas = Gas(limit: 1000)
-                    let metadata = MemoryState.Metadata(gasometer: gas, hardFork: .Berlin)
+                    let metadata = MemoryState.Metadata(hardFork: .Berlin)
 
                     expect(metadata.accessedData()).toNot(beNil())
                     expect(metadata.isStatic).to(beFalse())
@@ -22,36 +21,61 @@ final class MemoryStateMetadataSpec: QuickSpec {
                 }
 
                 it("initializes with Frontier hardfork (accessed data disabled)") {
-                    let gas = Gas(limit: 1000)
-                    let metadata = MemoryState.Metadata(gasometer: gas, hardFork: .Frontier)
+                    let metadata = MemoryState.Metadata(hardFork: .Frontier)
 
                     expect(metadata.accessedData()).to(beNil())
+                }
+
+                it("distinguishes hard forks with identical access journals") {
+                    let berlin = MemoryState.Metadata(hardFork: .Berlin)
+                    let prague = MemoryState.Metadata(hardFork: .Prague)
+
+                    expect(berlin).toNot(equal(prague))
                 }
             }
 
             context("spitChild (Nested Calls)") {
                 it("increments depth correctly") {
-                    let gas = Gas(limit: 5000)
-                    let parent = MemoryState.Metadata(gasometer: gas, hardFork: .Berlin)
-                    let child = parent.spitChild(gasLimit: 1000, isStatic: false)
+                    let parent = MemoryState.Metadata(hardFork: .Berlin)
+                    let child = parent.spitChild(isStatic: false)
                     expect(child.depth).to(equal(0))
 
-                    let grandchild = child.spitChild(gasLimit: 500, isStatic: false)
+                    let grandchild = child.spitChild(isStatic: false)
                     expect(grandchild.depth).to(equal(1))
                 }
 
                 it("propagates isStatic flag (sticky)") {
-                    let parentStatic = MemoryState.Metadata(gasometer: Gas(limit: 1000), isStatic: true, depth: 1, accessed: nil)
-                    let child = parentStatic.spitChild(gasLimit: 500, isStatic: false)
+                    let parentStatic = MemoryState.Metadata(isStatic: true, depth: 1, hardFork: .Istanbul)
+                    let child = parentStatic.spitChild(isStatic: false)
 
                     expect(child.isStatic).to(beTrue()) // true || false = true
                 }
 
+                it("gives every descendant the parent's hard fork and an empty journal only from Berlin") {
+                    let beforeBerlin = HardFork.allCases.prefix(while: { $0 != .Berlin })
+                    let fromBerlin = HardFork.allCases.drop(while: { $0 != .Berlin })
+                    expect(beforeBerlin.last).to(equal(.Istanbul))
+                    expect(fromBerlin.first).to(equal(.Berlin))
+
+                    for (forks, journal) in [(beforeBerlin, nil), (fromBerlin, MemoryState.Accessed())] {
+                        for fork in forks {
+                            var parent = MemoryState.Metadata(hardFork: fork)
+                            parent.accessAddress(addr1)
+                            let child = parent.spitChild(isStatic: false)
+                            let grandchild = child.spitChild(isStatic: false)
+
+                            for frame in [child, grandchild] {
+                                expect(frame.hardFork).to(equal(fork), description: "fork \(fork)")
+                                expect(frame.accessedData() == journal).to(beTrue(), description: "fork \(fork)")
+                            }
+                        }
+                    }
+                }
+
                 it("resets accessed data for child but preserves the structure existence") {
-                    let gas = Gas(limit: 5000)
-                    var parent = MemoryState.Metadata(gasometer: gas, hardFork: .Berlin)
+                    var parent = MemoryState.Metadata(hardFork: .Berlin)
                     parent.accessAddress(addr1)
-                    let child = parent.spitChild(gasLimit: 1000, isStatic: false)
+                    let child = parent.spitChild(isStatic: false)
 
                     expect(child.accessedData()).toNot(beNil())
                     expect(child.accessedData()?.addresses).to(beEmpty())
@@ -59,43 +83,25 @@ final class MemoryStateMetadataSpec: QuickSpec {
             }
 
             context("Swallow (Merging Results)") {
-                it("swallowCommit merges gas, refunds and accessed data") {
-                    var parentGas = Gas(limit: 5000)
-                    _ = parentGas.recordCost(cost: 1000) // 4000 left
-                    var parent = MemoryState.Metadata(gasometer: parentGas, isStatic: false, depth: 0, accessed: MemoryState.Accessed())
+                it("swallowCommit merges accessed data") {
+                    var parent = MemoryState.Metadata(isStatic: false, depth: 0, hardFork: .Berlin)
+                    parent.accessAddress(addr2)
+                    parent.accessStorage(address: addr2, key: key1)
 
-                    var childGas = Gas(limit: 1000)
-                    _ = childGas.recordCost(cost: 200) // 800 left
-                    childGas.recordRefund(refund: 100)
-                    var child = MemoryState.Metadata(gasometer: childGas, isStatic: false, depth: 1, accessed: MemoryState.Accessed())
+                    var child = MemoryState.Metadata(isStatic: false, depth: 1, hardFork: .Berlin)
                     child.accessAddress(addr1)
+                    child.accessStorage(address: addr1, key: key1)
 
                     parent.swallowCommit(from: child)
 
-                    // Gas: parent_remaining (4000) + child_remaining (800) = 4800
-                    expect(parent.gasometer.remaining).to(equal(4800))
-                    expect(parent.gasometer.refunded).to(equal(100))
-                    expect(parent.accessedData()?.addresses).to(contain(addr1))
-                }
-
-                it("swallowRevert only merges gas stipend") {
-                    var parentGas = Gas(limit: 2000)
-                    _ = parentGas.recordCost(cost: 500) // 1500 left
-                    var parent = MemoryState.Metadata(gasometer: parentGas, isStatic: false, depth: 0, accessed: MemoryState.Accessed())
-
-                    let childGas = Gas(limit: 500) // 500 left (no cost)
-                    let child = MemoryState.Metadata(gasometer: childGas, isStatic: false, depth: 1, accessed: MemoryState.Accessed())
-
-                    parent.swallowRevert(from: child)
-
-                    expect(parent.gasometer.remaining).to(equal(2000)) // 1500 + 500
-                    expect(parent.accessedData()?.addresses).to(beEmpty()) // Access list NOT merged
+                    expect(parent.accessedData()?.addresses).to(equal([addr1, addr2]))
+                    expect(parent.accessedData()?.storage).to(equal([storage1, MemoryState.Storage(address: addr2, index: key1)]))
                 }
             }
 
-            context("Access dataw Management") {
+            context("Access data management") {
                 it("manages authority (EIP-7702)") {
-                    var metadata = MemoryState.Metadata(gasometer: Gas(limit: 1000), hardFork: .Berlin)
+                    var metadata = MemoryState.Metadata(hardFork: .Berlin)
                     metadata.addAuthority(authority: addr1, address: addr2)
 
                     expect(metadata.accessedData()?.isAuthority(addr1)).to(beTrue())
@@ -106,18 +112,40 @@ final class MemoryStateMetadataSpec: QuickSpec {
                 }
 
                 it("records storage access") {
-                    var metadata = MemoryState.Metadata(gasometer: Gas(limit: 1000), hardFork: .Berlin)
+                    var metadata = MemoryState.Metadata(hardFork: .Berlin)
                     metadata.accessStorage(address: addr1, key: key1)
 
                     expect(metadata.accessedData()?.storage).to(contain(storage1))
                 }
 
                 it("records multiple addresses via iterator") {
-                    var metadata = MemoryState.Metadata(gasometer: Gas(limit: 1000), hardFork: .Berlin)
+                    var metadata = MemoryState.Metadata(hardFork: .Berlin)
                     var iterator = [addr1, addr2].makeIterator()
                     metadata.accessAddresses(&iterator)
 
                     expect(metadata.accessedData()?.addresses).to(contain([addr1, addr2]))
+                }
+
+                it("reads a sequence of addresses only when the fork has an access journal") {
+                    let beforeBerlin = HardFork.allCases.prefix(while: { $0 != .Berlin })
+                    for fork in HardFork.allCases {
+                        var reads: [H160] = []
+                        let addresses = [addr2, addr2].lazy.map { address in
+                            reads.append(address)
+                            return address
+                        }
+                        var metadata = MemoryState.Metadata(hardFork: fork)
+                        metadata.accessAddress(addr1)
+                        metadata.accessAddresses(addresses)
+
+                        if beforeBerlin.contains(fork) {
+                            expect(reads).to(beEmpty(), description: "fork \(fork)")
+                            expect(metadata.accessedData()).to(beNil(), description: "fork \(fork)")
+                        } else {
+                            expect(reads).to(equal([addr2, addr2]), description: "fork \(fork)")
+                            expect(metadata.accessedData()?.addresses).to(equal(Set([addr1, addr2])), description: "fork \(fork)")
+                        }
+                    }
                 }
             }
 
@@ -126,7 +154,7 @@ final class MemoryStateMetadataSpec: QuickSpec {
                 let storage2 = MemoryState.Storage(address: addr2, index: key2)
 
                 it("records multiple storage slots via iterator using accessStorages") {
-                    var metadata = MemoryState.Metadata(gasometer: Gas(limit: 1000), hardFork: .Berlin)
+                    var metadata = MemoryState.Metadata(hardFork: .Berlin)
                     var iterator = [storage1, storage2].makeIterator()
 
                     metadata.accessStorages(&iterator)
@@ -136,34 +164,35 @@ final class MemoryStateMetadataSpec: QuickSpec {
                     expect(accessed?.storage.count).to(equal(2))
                 }
 
-                it("swallowCommit: branch where parent accessed is nil but child is present") {
-                    var parent = MemoryState.Metadata(
-                        gasometer: Gas(limit: 5000),
-                        isStatic: false,
-                        depth: nil,
-                        accessed: nil
-                    )
-
-                    var childAccessed = MemoryState.Accessed()
-                    childAccessed.setAccessAddress(addr1)
-                    let child = MemoryState.Metadata(
-                        gasometer: Gas(limit: 1000),
-                        isStatic: false,
-                        depth: 0,
-                        accessed: childAccessed
-                    )
+                it("swallowCommit keeps a parent without a journal unchanged") {
+                    var parent = MemoryState.Metadata(hardFork: .Istanbul)
+                    var child = MemoryState.Metadata(isStatic: false, depth: 0, hardFork: .Berlin)
+                    child.accessAddress(addr1)
+                    child.accessStorage(address: addr1, key: key1)
 
                     parent.swallowCommit(from: child)
 
-                    expect(parent.accessedData()).toNot(beNil())
-                    expect(parent.accessedData()?.addresses).to(contain(addr1))
+                    expect(parent.accessedData()).to(beNil())
+                    expect(parent.hardFork).to(equal(.Istanbul))
+                }
+
+                it("swallowCommit keeps the parent's journal when the child has none") {
+                    var parent = MemoryState.Metadata(hardFork: .Berlin)
+                    parent.accessAddress(addr1)
+                    let journal = parent.accessedData()
+                    let child = MemoryState.Metadata(isStatic: false, depth: 0, hardFork: .Istanbul)
+
+                    parent.swallowCommit(from: child)
+
+                    expect(journal).toNot(beNil())
+                    expect(parent.accessedData() == journal).to(beTrue())
                 }
 
                 it("swallowCommit: branch where both parent and child accessed are present") {
-                    var parent = MemoryState.Metadata(gasometer: Gas(limit: 5000), hardFork: .Berlin)
+                    var parent = MemoryState.Metadata(hardFork: .Berlin)
                     parent.accessAddress(addr1)
 
-                    var child = MemoryState.Metadata(gasometer: Gas(limit: 1000), hardFork: .Berlin)
+                    var child = MemoryState.Metadata(hardFork: .Berlin)
                     child.accessAddress(addr2)
 
                     parent.swallowCommit(from: child)

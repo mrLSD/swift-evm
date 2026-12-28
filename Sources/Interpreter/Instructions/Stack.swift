@@ -21,12 +21,17 @@ enum StackInstructions {
     }
 
     /// ## Description
-    /// Pushes the constant value 0 onto the stack.
+    /// Pushes the constant value 0 onto the stack. Requires Shanghai or later.
     ///
     /// ## EIP
     /// EIP-3855: PUSH0 instruction
     /// https://eips.ethereum.org/EIPS/eip-3855
     static func push0(machine m: Machine) {
+        guard m.hardFork.isShanghai() else {
+            m.machineStatus = Machine.MachineStatus.Exit(Machine.ExitReason.Error(.HardForkNotActive))
+            return
+        }
+
         if !m.verifyStack(pop: 0, push: 1) {
             return
         }
@@ -40,7 +45,7 @@ enum StackInstructions {
 
     /// Pushes an immediate value (`n` bytes) from code onto the stack.
     ///
-    /// Reads up to `n` bytes starting at `pc + 1`, left-gpads to 32 bytes, pushes the resulting `U256`,
+    /// Reads up to `n` bytes starting at `pc + 1`, left-pads to 32 bytes, pushes the resulting `U256`,
     /// and advances `pc` by `n + 1`. Fails with `StackOverflow` (needs 1 free slot) or `OutOfGas` (`GasConstant.VERYLOW`).
     static func push(machine m: Machine, n: Int) {
         if !m.verifyStack(pop: 0, push: 1) {
@@ -52,11 +57,11 @@ enum StackInstructions {
         }
 
         let end = min(m.pc + 1 + n, m.codeSize)
-        let slice = m.code[(m.pc + 1) ..< end]
-        var val = [UInt8](repeating: 0, count: 32)
-        val.replaceSubrange(32 - n ..< 32 - n + slice.count, with: slice)
+        let start = m.pc + 1
+        let newValue = m.code.withUnsafeBytes {
+            U256(bigEndian: UnsafeRawBufferPointer(rebasing: $0[start ..< end]))
+        } << ((n - (end - start)) * 8)
 
-        let newValue = U256.fromBigEndian(from: val)
         m.machineStatus = Machine.MachineStatus.AddPC(n + 1)
         m.stackPush(value: newValue)
     }
@@ -70,8 +75,9 @@ enum StackInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let val1 = m.stackPeek(indexFromTop: 0), let val2 = m.stackPeek(indexFromTop: n) else { return }
+        // Stack size was verified above; these unwraps cannot fail.
+        let val1 = m.stackPeek(indexFromTop: 0)!
+        let val2 = m.stackPeek(indexFromTop: n)!
 
         if !m.gasRecordCost(cost: GasConstant.VERYLOW) {
             return
@@ -95,8 +101,8 @@ enum StackInstructions {
             return
         }
 
-        // After stack verification this guard will always succeed. But we keep it for safety and clarity.
-        guard let dupVal = m.stackPeek(indexFromTop: n - 1) else { return }
+        // Stack size was verified above; this unwrap cannot fail.
+        let dupVal = m.stackPeek(indexFromTop: n - 1)!
 
         m.stackPush(value: dupVal)
     }

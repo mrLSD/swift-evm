@@ -30,24 +30,29 @@ final class InstructionByteSpec: QuickSpec {
                 expect(m.gas.remaining).to(equal(10 - GasConstant.VERYLOW))
             }
 
-            it("BYTE(a, b) for 32 bits") {
-                for i in 0 ..< 31 {
-                    let m = Self.machine
-                    let inputValue = U256(from: [0x123456789ABCDEF, 0x123456789ABCDEF, 0, 0])
-                    let shiftAmount = (31 - i) * 8
-                    let expectedValue = (inputValue >> shiftAmount) & U256(from: 0xFF)
+            it("reads every byte from the most significant end and checks the full index") {
+                // All 32 bytes are distinct. The 0x45 at index 18 exercises bit 6 with bit 7 clear.
+                let word = U256(from: [
+                    0x999A_9B9C_9D9E_9FA0, 0x9192_4594_9596_9798,
+                    0x898A_8B8C_8D8E_8F90, 0x8182_8384_8586_8788,
+                ])
+                let bytes: [UInt64] = [
+                    0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
+                    0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90,
+                    0x91, 0x92, 0x45, 0x94, 0x95, 0x96, 0x97, 0x98,
+                    0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F, 0xA0,
+                ]
+                let outOfRange: [U256] = [
+                    .init(from: 32), .init(from: [0, 1, 0, 0]), .init(from: [0, 0, 1, 0]), .init(from: [0, 0, 0, 1]), .MAX,
+                ]
+                for fork in HardFork.allCases {
+                    for (index, byte) in bytes.enumerated() {
+                        expectBinaryOpcode(.BYTE, U256(from: UInt64(index)), word, result: U256(from: byte), gas: 3, fork: fork)
+                    }
 
-                    _ = m.stack.push(value: inputValue)
-                    _ = m.stack.push(value: U256(from: UInt64(i)))
-                    m.evalLoop()
-                    let result = m.stack.peek(indexFromTop: 0)
-
-                    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-                    expect(result).to(beSuccess { value in
-                        expect(value).to(equal(expectedValue))
-                    })
-                    expect(m.stack.length).to(equal(1))
-                    expect(m.gas.remaining).to(equal(10 - GasConstant.VERYLOW))
+                    for index in outOfRange {
+                        expectBinaryOpcode(.BYTE, index, word, result: .ZERO, gas: 3, fork: fork)
+                    }
                 }
             }
 

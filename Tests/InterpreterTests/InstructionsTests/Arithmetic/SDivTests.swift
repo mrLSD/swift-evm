@@ -10,6 +10,45 @@ final class InstructionSDivSpec: QuickSpec {
 
     override class func spec() {
         describe("Instruction SDiv") {
+            it("preserves a negative dividend when dividing by one") {
+                let m = Self.machine
+                let minusSix = U256(from: [.max - 5, .max, .max, .max])
+                _ = m.stack.push(value: U256(from: 1))
+                _ = m.stack.push(value: minusSix)
+                m.evalLoop()
+
+                expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                expect(m.stack.peek(indexFromTop: 0)).to(beSuccess(minusSix))
+                expect(m.stack.length).to(equal(1))
+                expect(m.gas.remaining).to(equal(10 - GasConstant.LOW))
+            }
+
+            it("preserves quotient signs when word division carries the high remainder bit") {
+                for negativeDividend in [false, true] {
+                    for negativeDivisor in [false, true] {
+                        let m = Self.machine
+                        let dividend = negativeDividend
+                            ? U256(from: [0, 0x8000000000000000, .max, .max])
+                            : U256(from: [0, 0x8000000000000000, 0, 0])
+                        let divisor = negativeDivisor
+                            ? U256(from: [1, .max, .max, .max])
+                            : U256(from: UInt64.max)
+                        let expected = negativeDividend != negativeDivisor
+                            ? U256(from: [0x8000000000000000, .max, .max, .max])
+                            : U256(from: 0x8000000000000000)
+
+                        _ = m.stack.push(value: divisor)
+                        _ = m.stack.push(value: dividend)
+                        m.evalLoop()
+
+                        expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
+                        expect(m.stack.peek(indexFromTop: 0)).to(beSuccess(expected), description: "negative dividend \(negativeDividend), negative divisor \(negativeDivisor)")
+                        expect(m.stack.length).to(equal(1))
+                        expect(m.gas.remaining).to(equal(10 - GasConstant.LOW))
+                    }
+                }
+            }
+
             it("5/2") {
                 let m = Self.machine
 
@@ -152,20 +191,38 @@ final class InstructionSDivSpec: QuickSpec {
                 expect(m.gas.remaining).to(equal(10 - GasConstant.LOW))
             }
 
-            it("0 / 5") {
-                let m = Self.machine
+            it("handles zero and the signed minimum in either operand at the gas boundary") {
+                let minimum = U256(l0: 0, l1: 0, h0: 0, h1: 0x8000_0000_0000_0000)
+                let cases: [(dividend: U256, divisor: U256, quotient: U256)] = [
+                    (.ZERO, U256(from: 5), .ZERO),
+                    (U256(from: 5), .ZERO, .ZERO),
+                    (minimum, .MAX, minimum),
+                    (minimum, U256(from: 2), U256(l0: 0, l1: 0, h0: 0, h1: 0xC000_0000_0000_0000)),
+                    (minimum, minimum, U256(from: 1)),
+                ]
+                for fork in HardFork.allCases {
+                    for example in cases {
+                        let m = TestMachine.machine(opcodes: [.SDIV], gasLimit: 5, memoryLimit: 0, hardFork: fork)
+                        m.stackPush(value: example.divisor)
+                        m.stackPush(value: example.dividend)
+                        let detail = "\(example.dividend) / \(example.divisor) on \(fork)"
 
-                _ = m.stack.push(value: U256.ZERO)
-                _ = m.stack.push(value: U256(from: 5))
-                m.evalLoop()
-                let result = m.stack.peek(indexFromTop: 0)
+                        m.evalLoop()
 
-                expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-                expect(result).to(beSuccess { value in
-                    expect(value).to(equal(U256.ZERO))
-                })
-                expect(m.stack.length).to(equal(1))
-                expect(m.gas.remaining).to(equal(10 - GasConstant.LOW))
+                        expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                        expect(m.stack.data).to(equal([example.quotient]), description: detail)
+                        expect(m.gas.remaining).to(equal(0), description: detail)
+
+                        let short = TestMachine.machine(opcodes: [.SDIV], gasLimit: 4, memoryLimit: 0, hardFork: fork)
+                        short.stackPush(value: example.divisor)
+                        short.stackPush(value: example.dividend)
+                        short.evalLoop()
+
+                        expect(short.machineStatus).to(equal(.Exit(.Error(.OutOfGas))), description: detail)
+                        expect(short.stack.data).to(equal([example.divisor, example.dividend]), description: detail)
+                        expect(short.gas.remaining).to(equal(4), description: detail)
+                    }
+                }
             }
 
             it("with OutOfGas result") {

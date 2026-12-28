@@ -6,7 +6,7 @@
 
 
 <div align="center">
-  <img src=".github/logo.png" alt="SwiftEVM" />
+  <img src=".github/logo-v2.png" alt="SwiftEVM" />
 
   <h1>mrLSD<code>/SwiftEVM</code></h1>
   <p><strong>Portable, compliant, and high-performance pure Swift implementation of the Ethereum Virtual Machine (EVM)</strong></p>
@@ -14,15 +14,11 @@
 
 ---
 
-**SwiftEVM** is a modular EVM implementation for the Ethereum protocol, written in pure Swift. It is designed for low-overhead 
-integration into blockchain nodes, embedded systems, and Layer-2 solutions requiring deterministic EVM bytecode execution.
-
-Unlike general-purpose wrappers, SwiftEVM offers a ground-up implementation of the **Yellow Paper** specifications, optimizing 
-critical paths (dispatch loop, stack operations, and memory expansion) for Apple Silicon and other architectures.
+**SwiftEVM** is a modular, ground-up EVM implementation for blockchain nodes, embedded systems, and Layer-2 solutions
+that need deterministic bytecode execution. Its 256-bit arithmetic and Keccak-256 libraries also work on their own.
 
 ### 📦 Swift Package Index
-The project is indexed and verified on the Swift Package Index. You can view detailed build compatibility reports across platforms 
-and generated documentation here:
+Build compatibility across platforms and the generated documentation:
 
 [<img src="https://img.shields.io/badge/View_on-Swift_Package_Index-F05138?logo=swift&logoColor=white" alt="Swift Package Index" />](https://swiftpackageindex.com/mrLSD/swift-evm)
 
@@ -30,99 +26,137 @@ and generated documentation here:
 
 ## Key Features
 
-*   **Yellow Paper Compliant:** Strict adherence to Ethereum protocol specifications.
+*   **Fork-aware execution:** Opcodes and gas follow the selected hard fork and are checked against [EELS][eels].
 *   **Zero-Copy Architecture:** Optimized memory handling to minimize ARC overhead in hot execution paths.
-*   **Platform Agnostic:** Runs natively on **macOS**, **iOS**, **Linux**, and **WebAssembly (wasm32)** and many others.
-*   **Uncompromising Reliability:** The codebase maintains **100% unit test coverage**. Every opcode, edge case, and gas calculation path is rigorously tested, ensuring production-grade stability and correctness rarely seen in early-stage implementations.
-*   **Deterministic Execution:** 100% reproducible state transitions.
-*   **Modular Design:** Decoupled components (Gasometer, Stack, Memory, Interpreter) allowing for custom extensions and instrumentation.
+*   **Purpose-built arithmetic:** Fixed-width `U256`, `U512`, and `I256` made for the EVM and usable on their own.
+*   **Journaled state:** Writes, logs, and warm accesses are tracked per call frame and undone on revert.
+*   **100% test coverage:** Tests check results, exact gas, and failures on both sides of a fork boundary.
+*   **Portable:** Pure Swift. CI checks macOS and Linux with both Glibc and Musl.
+
+---
+
+## Blockchain Arithmetic, Purpose-Built for Swift
+
+General-purpose big-integer libraries size a number at run time and keep its digits on the heap. A blockchain
+knows its sizes in advance: a 256-bit word, a 160-bit address, a 256-bit hash. **`PrimitiveTypes`** is designed
+around that fact. It works without the rest of the EVM, in a wallet, an indexer, or a backend service.
+
+*   **Built for speed:** Each type is a struct of machine words stored inline, with arithmetic written for its exact width.
+*   **Blockchain semantics:** Wrapping and overflow-reporting arithmetic, the full 512-bit product for modular multiplication, and signed `I256`.
+*   **Addresses and hashes:** `H160` and `H256` are types of their own, so an address is never mistaken for a number.
+*   **Easy to extend:** A new integer width or hash size is one small struct. The shared protocols supply hex, byte order, and division.
+*   **Self-contained:** The library imports no other module, not even Foundation.
+
+---
+
+## Quick Start
+
+Add SwiftEVM to your `Package.swift`. It requires **Swift 6.1+** and targets macOS 14+, iOS 17+, and Ubuntu 22.04+.
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/mrLSD/swift-evm.git", from: "0.8.7")
+],
+targets: [
+    .target(name: "MyTarget", dependencies: [
+        .product(name: "PrimitiveTypes", package: "swift-evm")
+    ])
+]
+```
+
+---
 
 ## Architecture
 
-SwiftEVM is composed of specialized modules to ensure performance and correctness:
+SwiftEVM consists of three libraries and optional tracing.
 
 ### 1. `PrimitiveTypes` (Arithmetic Core)
-A specialized math library tailored for the EVM's 256-bit word size.
-*   **Why not BigInt?** Generic BigInt libraries introduce overhead for dynamic allocation and do not natively handle EVM-specific behaviors (e.g., specific overflow wrapping, two's complement representation for `SDIV`/`SMOD`).
-*   **UInt128 Support:** Leverages Swift 6 native `UInt128` for optimized high-precision calculations.
+Fixed-width integers, addresses (`H160`), and hashes (`H256`).
+*   **One generic core:** `U128`, `U256`, and `U512` share the [`BigUInt`](Sources/PrimitiveTypes/BigUInt.swift) protocol.
+*   **Signed arithmetic:** [`I256`](Sources/PrimitiveTypes/I256.swift) stores a magnitude and a sign, and converts to and from two's complement for `SDIV`, `SMOD`, and `SAR`.
 
-### 2. `EVM` (Core Execution)
-The heart of the virtual machine.
-*   **Interpreter:** Optimized opcode dispatch loop.
-*   **Stack:** Fixed-size, high-performance LIFO structure with boundary safety checks.
-*   **Memory:** Dynamic linear memory with gas-metered expansion logic.
-*   **Gasometer:** Exact gas accounting for opcodes, intrinsic costs, and memory expansion.
+### 2. `EVMCrypto` (Hashing)
+Keccak-256 as `Keccak256.hash`, backed by CryptoSwift or a native implementation.
+*   **Verified on both backends:** Byte-aligned vectors from the Keccak team's KAT corpus, up to the one-GiB message.
 
-### 3. `Tracing`
-Granular execution tracing for debugging and state analysis. Supports standard JSON-RPC trace formats and custom hooks for indexers.
+### 3. `EVM` (Core Execution)
+The interpreter with its stack, memory, and gasometer. Import it with `import Interpreter`.
+*   **Your data source:** Implement [`Backend`](Sources/Interpreter/Backend.swift) to supply accounts, code, storage, and block data.
+*   **Exact gas:** [Hard fork rules](Sources/Interpreter/HardFork.swift) set opcode, intrinsic, and memory expansion costs.
+
+### 4. `Tracing`
+Records the program counter, opcode, gas, stack, and memory of each instruction. A package trait compiles it in.
 
 ---
 
 ## Implementation Status & Roadmap
 
-The project targets the Ethereum specification upgrades listed below.
-
 | Component | Status | Notes |
 | :--- | :--- | :--- |
 | **Machine State** | ✅ Complete | Stack, Memory, Context, Gas |
-| **Opcode Logic** | ✅ Complete | Arithmetic, Bitwise, Control Flow, System |
-| **Precompiles** | 🔄 In Progress | ECRecover, SHA256, RIPEMD160, Identity etc. |
-| **Runtime** | 🛠 Active Dev | Transaction context, Block environment |
-| **zkEVM** | 🔜 Planned | Guest program, Block validation & execution |
+| **Unit Testing** | ✅ Complete | 100% line coverage required by Codecov |
+| **Opcode Logic** | 🔄 In Progress | The `CALL` and `CREATE` families and `SELFDESTRUCT` remain |
+| **Runtime** | 🔄 In Progress | Public API for running complete transactions |
+| **Precompiles** | 🔜 Planned | ECRecover, SHA256, RIPEMD160, Identity, and others |
+| **Ethereum State Tests** | 🔜 Planned | Official Ethereum execution-spec-tests |
+| **zkEVM** | 🔜 Planned | Guest program, block validation and execution |
 
-### Compliance & Verification
-*  ✅ **Unit Testing:** 100% Code Coverage enforced by CI and CodeCov.
-*  🔜 **Ethereum State Tests:** Planned full integration with the official Ethereum Test Suite (execution-spec-tests) to guarantee pixel-perfect consensus compatibility.
+### Supported Ethereum hard forks
 
-
-### Hard Fork Support
-Targeting compliance with the following upgrades:
-*   ✅ **Berlin**
-*   ✅ **London**
-*   ✅ **Shanghai**
-*   ✅ **Cancun**
-*   🔜 **Prague / Osaka** (*Planned*)
+- [x] Frontier
+- [x] Homestead
+- [x] Tangerine Whistle
+- [x] Spurious Dragon
+- [x] Byzantium
+- [x] Constantinople
+- [x] Istanbul
+- [x] Berlin
+- [x] London
+- [x] Paris (The Merge)
+- [x] Shanghai
+- [x] Cancun
+- [x] Prague
+- [x] Osaka
+- [ ] Amsterdam
 
 ---
 
-## Integration
+## Package Traits
 
-### Requirements
-*   **Swift 6.0+** (Required for `UInt128` and concurrency features).
-*   **OS:** macOS 14+, iOS 17+, Ubuntu 22.04+, or any environment supporting Swift 6.
+By default, SwiftEVM hashes with CryptoSwift and compiles without tracing. Traits change that at build time.
 
-### Swift Package Manager
-Add SwiftEVM to your `Package.swift` dependencies:
+<details>
+<summary><strong>Enable traits and see the full list</strong></summary>
+
+Add the `traits` argument to the package declaration in `Package.swift`:
 
 ```swift
-dependencies: [
-    .package(url: "https://github.com/mrLSD/swift-evm.git", from: "0.5.24")
-]
+traits: [.defaults, "TinyKeccak", "TraceStackInOut"]
 ```
+
+| Trait | Effect |
+| :--- | :--- |
+| `TinyKeccak` | Selects the native Keccak-256 implementation. CryptoSwift remains a package dependency. |
+| `Tracing` | Compiles instruction tracing support. |
+| `TraceStackInOut` | Records stack inputs and outputs for each instruction. |
+| `TraceHideMemory`, `TraceHideStack` | Hide memory or the stack in the default trace. |
+| `TraceCallTrace`, `TraceGasCalculation`, `TraceHideUnchanged`, `TraceHideStorage`, `TraceStorageHexValue`, `TraceOpcodeHexValue` | Set the corresponding `Trace.Config` defaults. |
+
+Each `Trace…` trait enables `Tracing`. SwiftPM combines the traits requested by all consumers of the package.
+
+</details>
+
+---
 
 ## Contributing
 
-We welcome contributions from EVM experts and systems engineers. To maintain the integrity of the consensus engine, we enforce strict quality gates:
-
-1.  **100% Test Coverage:** No code merges without full unit test coverage. Edge cases must be proven.
-2.  **Linting:** Code must pass `swiftlint` and be formatted via `swiftformat`.
-3.  **Performance:** PRs affecting the hot loop must demonstrate no regression in benchmarks.
-
-### Development Environment
-
-```bash
-# Run test suite
-swift test
-
-# Run tests with prettified output
-swift test | xcbeautify
-
-# Check coverage (requires llvm-cov)
-./Scripts/coverage.sh
-```
+We welcome contributions from EVM experts and systems engineers. Every change needs **100% test coverage** and a clean
+SwiftLint run. See [CONTRIBUTING.md](CONTRIBUTING.md) for tests, formatting, and CI, and the [changelog](CHANGELOG.md) for releases.
 
 ---
 
 ## License
 
 SwiftEVM is released under the [MIT License](LICENSE).
+
+[eels]: https://github.com/ethereum/execution-specs

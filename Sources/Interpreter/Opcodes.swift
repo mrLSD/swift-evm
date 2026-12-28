@@ -1,3 +1,5 @@
+import PrimitiveTypes
+
 /// EVM Opcodes
 public enum Opcode: UInt8, CustomStringConvertible {
     //
@@ -33,6 +35,8 @@ public enum Opcode: UInt8, CustomStringConvertible {
     case SHL = 0x1b
     case SHR = 0x1c
     case SAR = 0x1d
+    // EIP-7939: count leading zeros (Osaka)
+    case CLZ = 0x1e
 
     //
     // Sha3
@@ -265,6 +269,7 @@ public enum Opcode: UInt8, CustomStringConvertible {
         case .SHL: "SHL"
         case .SHR: "SHR"
         case .SAR: "SAR"
+        case .CLZ: "CLZ"
         case .SHA3: "SHA3"
         case .ADDRESS: "ADDRESS"
         case .BALANCE: "BALANCE"
@@ -412,6 +417,7 @@ public enum Opcode: UInt8, CustomStringConvertible {
 
     /// Represent attributes as `String`: `OPCODE(0xNN)`
     public var description: String {
-        "\(name)(0x\(String(format: "%02x", rawValue)))"
+        let (hi, lo) = hexByteAscii(rawValue, uppercase: false)
+        return "\(name)(0x\(String(decoding: [hi, lo], as: UTF8.self)))" // swiftlint:disable:this optional_data_string_conversion
     }
 }

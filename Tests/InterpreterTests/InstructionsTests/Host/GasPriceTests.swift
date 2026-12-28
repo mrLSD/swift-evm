@@ -32,7 +32,7 @@ final class InstructionGasPriceSpec: QuickSpec {
                 let context = Machine.Context(targetAddress: TestHandler.address1,
                                               callerAddress: TestHandler.address2,
                                               callValue: U256.ZERO)
-                let m = TestMachine.machine(opcode: Opcode.GASPRICE, gasLimit: 10, context: context, hardFork: .latest())
+                let m = TestMachine.machine(opcode: Opcode.GASPRICE, gasLimit: 10, context: context, hardFork: .Prague)
 
                 m.evalLoop()
 

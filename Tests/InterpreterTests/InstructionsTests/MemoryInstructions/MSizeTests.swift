@@ -18,26 +18,30 @@ final class MSizeSpec: QuickSpec {
                 expect(m.gas.memoryGas.gasCost).to(equal(0))
             }
 
-            it("success") {
-                let m = TestMachine.machine(opcode: Opcode.MSIZE, gasLimit: 10)
-                let res = m.memory.set(offset: 31, value: [UInt8](repeating: 3, count: 14), size: 14)
-                expect(res).to(beSuccess())
-                expect(m.memory.effectiveLength).to(equal(64))
+            it("reports both words allocated by an unaligned MSTORE without charging expansion again") {
+                for fork in HardFork.allCases {
+                    let m = TestMachine.machine(opcodes: [.MSTORE, .MSIZE], gasLimit: 11, hardFork: fork)
+                    m.stackPush(value: .MAX)
+                    m.stackPush(value: U256(from: 31))
+                    m.step()
+                    expect(m.gas.remaining).to(equal(2), description: "\(fork)")
+                    expect(m.memory.effectiveLength).to(equal(64))
 
-                m.evalLoop()
+                    m.evalLoop()
 
-                expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))))
-
-                let resVal = try! m.stack.peek(indexFromTop: 0).get()
-                expect(resVal).to(equal(U256(from: 64)))
-                expect(m.stack.length).to(equal(1))
-                expect(m.gas.remaining).to(equal(8))
+                    expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: "\(fork)")
+                    expect(m.stack.data).to(equal([U256(from: 64)]))
+                    expect(m.gas.remaining).to(equal(0))
+                    expect(m.gas.memoryGas.numWords).to(equal(2))
+                    expect(m.gas.memoryGas.gasCost).to(equal(6))
+                }
             }
 
             it("check stack overflow") {
-                let m = TestMachine.machine(opcode: Opcode.MSIZE, gasLimit: 10)
-                let res = m.memory.set(offset: 31, value: [UInt8](repeating: 3, count: 14), size: 14)
-                expect(res).to(beSuccess())
+                let m = TestMachine.machine(opcodes: [.MSTORE, .MSIZE], gasLimit: 11)
+                m.stackPush(value: .MAX)
+                m.stackPush(value: U256(from: 31))
+                m.step()
                 expect(m.memory.effectiveLength).to(equal(64))
 
                 for _ in 0 ..< m.stack.limit {
@@ -47,7 +51,8 @@ final class MSizeSpec: QuickSpec {
                 m.evalLoop()
                 expect(m.machineStatus).to(equal(.Exit(.Error(.StackOverflow))))
                 expect(m.stack.length).to(equal(m.stack.limit))
-                expect(m.gas.remaining).to(equal(10))
+                expect(m.gas.remaining).to(equal(2))
+                expect(m.gas.memoryGas.numWords).to(equal(2))
             }
         }
     }

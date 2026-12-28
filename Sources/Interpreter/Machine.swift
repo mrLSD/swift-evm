@@ -25,11 +25,12 @@ public final class Machine {
     /// A map of valid `jump` destinations.
     private var jumpTable: [Bool] = []
     /// Machine Memory.
-    private(set) var memory: Memory = .init()
+    private(set) var memory: Memory
     /// Machine Stack
     var stack: Stack = .init()
-    /// Machine Gasometer
+    /// Local to this machine. A suspended parent keeps its own remaining gas and memory cost.
     var gas: Gas
+
     /// Calculate Code Size
     var codeSize: Int {
         self.code.count
@@ -37,12 +38,10 @@ public final class Machine {
 
     /// EVM  hard fork
     let hardFork: HardFork
-    /// EVM return data
+    /// Output of the most recent child call, separate from this frame's `returnRange`.
     var returnData: ReturnData
     /// EVM execution context
     var context: Context
-    /// EVM execution state
-    var state: ExecutionState
 
     #if TRACING
     /// Tracing data
@@ -52,7 +51,7 @@ public final class Machine {
     /// Current Machine status
     var machineStatus: MachineStatus = .NotStarted
 
-    /// Machine Interpreter handler. Used to extend evaluation functionality
+    /// Host interface for this frame. The handler tracks address and storage slot warmth for EIP-2929 pricing.
     let handler: InterpreterHandler
 
     /// Machine return data
@@ -116,7 +115,12 @@ public final class Machine {
     /// even to produce a standard EVM error. They are treated separately from `ExitError`.
     @frozen
     public enum ExitFatal: Equatable, Error {
+        /// Host memory allocation failed; callers must abort the enclosing execution.
         case ReadMemory
+        /// The environment has no hash for a block inside the `BLOCKHASH` window; callers must abort the enclosing execution.
+        case UnknownBlockHash
+        /// The host did not supply the required PREVRANDAO from Paris onward. Abort the enclosing execution.
+        case MissingBlockRandomness
     }
 
     /// Errors produced by memory-related operations.
@@ -149,9 +153,6 @@ public final class Machine {
         /// Jump destination is invalid.
         case InvalidJump
 
-        /// Int calculation overflow
-        case IntOverflow
-
         /// An opcode accesses memory region, but the region is invalid.
         case InvalidRange
 
@@ -164,6 +165,9 @@ public final class Machine {
 
         /// Execution runs out of gas (runtime).
         case OutOfGas
+
+        /// State modification was attempted in a static call.
+        case WriteInStaticContext
 
         /// Not enough fund to start the execution (runtime).
         case OutOfFund
@@ -184,12 +188,13 @@ public final class Machine {
 
     /// Closure type of Evaluation function.
     /// This function returns `MachineStatus` as result of evaluation
-    typealias EvalFunction = (_ m: Machine) -> Void
+    typealias EvalFunction = @Sendable (_ m: Machine) -> Void
 
     /// Instructions evaluation table. Used to evaluate specific opcodes.
     /// It represent evaluation functions for each existed opcodes. Table initialized with 256 `nil` instructions and filled for each specific `EVM` opcode.
     /// For non-existed opcode the evaluation functions is `nil`.
-    private let instructionsEvalTable: [EvalFunction?] = {
+    /// The table is immutable and shared by every machine, so creating a machine does not rebuild it.
+    private static let instructionsEvalTable: [EvalFunction?] = {
         var table = [EvalFunction?](repeating: nil, count: 256)
         // Arithmetic
         table[Opcode.ADD.index] = ArithmeticInstructions.add
@@ -219,17 +224,33 @@ public final class Machine {
         table[Opcode.SHL.index] = BitwiseInstructions.shl
         table[Opcode.SHR.index] = BitwiseInstructions.shr
         table[Opcode.SAR.index] = BitwiseInstructions.sar
+        table[Opcode.CLZ.index] = BitwiseInstructions.clz
 
         // System
         table[Opcode.CODESIZE.index] = SystemInstructions.codeSize
+        table[Opcode.EXTCODESIZE.index] = SystemInstructions.extCodeSize
+        table[Opcode.EXTCODEHASH.index] = SystemInstructions.extCodeHash
         table[Opcode.CODECOPY.index] = SystemInstructions.codeCopy
+        table[Opcode.EXTCODECOPY.index] = SystemInstructions.extCodeCopy
         table[Opcode.CALLDATASIZE.index] = SystemInstructions.callDataSize
+        table[Opcode.RETURNDATASIZE.index] = SystemInstructions.returnDataSize
+        table[Opcode.RETURNDATACOPY.index] = SystemInstructions.returnDataCopy
         table[Opcode.CALLDATACOPY.index] = SystemInstructions.callDataCopy
         table[Opcode.CALLDATALOAD.index] = SystemInstructions.callDataLoad
         table[Opcode.CALLVALUE.index] = SystemInstructions.callValue
         table[Opcode.ADDRESS.index] = SystemInstructions.address
         table[Opcode.CALLER.index] = SystemInstructions.caller
+        table[Opcode.GAS.index] = SystemInstructions.gas
+        table[Opcode.TLOAD.index] = SystemInstructions.tload
+        table[Opcode.SLOAD.index] = SystemInstructions.sload
+        table[Opcode.SSTORE.index] = SystemInstructions.sstore
+        table[Opcode.TSTORE.index] = SystemInstructions.tstore
         table[Opcode.SHA3.index] = SystemInstructions.keccak256
+        table[Opcode.LOG0.index] = { (_ m: Machine) in SystemInstructions.log(machine: m, n: 0) }
+        table[Opcode.LOG1.index] = { (_ m: Machine) in SystemInstructions.log(machine: m, n: 1) }
+        table[Opcode.LOG2.index] = { (_ m: Machine) in SystemInstructions.log(machine: m, n: 2) }
+        table[Opcode.LOG3.index] = { (_ m: Machine) in SystemInstructions.log(machine: m, n: 3) }
+        table[Opcode.LOG4.index] = { (_ m: Machine) in SystemInstructions.log(machine: m, n: 4) }
 
         // Control
         table[Opcode.STOP.index] = ControlInstructions.stop
@@ -314,76 +335,84 @@ public final class Machine {
         table[Opcode.MLOAD.index] = MemoryInstructions.mload
         table[Opcode.MSTORE.index] = MemoryInstructions.mstore
         table[Opcode.MSTORE8.index] = MemoryInstructions.mstore8
+        table[Opcode.MCOPY.index] = MemoryInstructions.mcopy
         table[Opcode.MSIZE.index] = MemoryInstructions.msize
 
         // Host
         table[Opcode.BALANCE.index] = HostInstructions.balance
         table[Opcode.SELFBALANCE.index] = HostInstructions.selfBalance
         table[Opcode.GASPRICE.index] = HostInstructions.gasPrice
+        table[Opcode.BLOBHASH.index] = HostInstructions.blobHash
         table[Opcode.ORIGIN.index] = HostInstructions.origin
         table[Opcode.CHAINID.index] = HostInstructions.chainId
         table[Opcode.COINBASE.index] = HostInstructions.coinbase
 
+        // Block
+        table[Opcode.BLOCKHASH.index] = BlockInstructions.blockHash
+        table[Opcode.TIMESTAMP.index] = BlockInstructions.timestamp
+        table[Opcode.NUMBER.index] = BlockInstructions.number
+        table[Opcode.PREVRANDAO.index] = BlockInstructions.prevrandao
+        table[Opcode.GASLIMIT.index] = BlockInstructions.gasLimit
+        table[Opcode.BASEFEE.index] = BlockInstructions.baseFee
+        table[Opcode.BLOBBASEFEE.index] = BlockInstructions.blobBaseFee
+
         return table
     }()
 
-    /// Creates a new EVM `Machine` configured for executing `code` with the provided input and environment.
+    /// Creates an EVM machine with its own gas budget and an existing memory instance.
     ///
-    /// This initializer builds the jump destination table from `code`, initializes gas tracking with
-    /// `gasLimit`, and sets the default hard fork to the latest supported revision. `returnData` starts
-    /// empty and the program counter is positioned at the beginning of the bytecode.
+    /// The machine builds its jump destination table from `code` and initializes the program counter
+    /// to zero. The stack and return data start empty, with the full `gasLimit` available. Memory
+    /// operations use the supplied instance, preserving its contents, limit, and allocator.
     ///
     /// - Parameters:
-    ///   - data: Call data (input) available to the program during execution.
+    ///   - data: Call data available to the program during execution.
     ///   - code: EVM bytecode to execute.
-    ///   - gasLimit: Maximum amount of gas available for this execution.
-    ///   - context: Execution context, such as caller/target addresses and call value.
-    ///   - state: Mutable execution state used by opcodes (e.g., for host interactions).
-    ///   - handler: Hook provider invoked before opcode execution to extend/intercept behavior.
-    init(data: [UInt8], code: [UInt8], gasLimit: UInt64, context: Context, state: ExecutionState, handler: InterpreterHandler) {
+    ///   - gasLimit: Maximum amount of gas available to this frame.
+    ///   - memory: The memory instance to retain for this frame.
+    ///   - context: The caller, target address, and value of this call.
+    ///   - handler: Provides host data, tracks address and storage slot warmth, and runs the pre-execution hook.
+    ///   - hardFork: The revision that selects the opcode and gas rules for this frame.
+    init(
+        data: [UInt8], code: [UInt8], gasLimit: UInt64, memory: Memory,
+        context: Context, handler: InterpreterHandler, hardFork: HardFork
+    ) {
         self.data = data
         self.code = code
+        self.memory = memory
         self.jumpTable = Self.analyzeJumpTable(code: code)
         self.context = context
         self.returnData = ReturnData(buffer: [], length: 0, offset: 0)
         self.handler = handler
-        self.state = state
         self.gas = Gas(limit: gasLimit)
-        self.hardFork = HardFork.latest()
+        self.hardFork = hardFork
         #if TRACING
         self.trace = Trace()
         #endif
     }
 
-    /// Creates a new EVM `Machine` with explicit resource limits and a specified hard fork.
+    /// Creates an EVM machine with fresh memory bounded by `memoryLimit` for the supplied hard fork.
     ///
-    /// Use this initializer when you need to control memory growth via `memoryLimit` and/or run
-    /// execution under a particular `hardFork` revision. The jump destination table is derived
-    /// from `code`, gas accounting is initialized with `gasLimit`, and `returnData` starts empty.
+    /// The jump destination table is derived from `code`, the program counter starts at zero, and
+    /// return data starts empty. The frame's memory allocates its buffer on first expansion,
+    /// subject to the supplied limit and the gas available.
     ///
     /// - Parameters:
     ///   - data: Call data (input) available to the program during execution.
     ///   - code: EVM bytecode to execute.
     ///   - gasLimit: Maximum amount of gas available for this execution.
-    ///   - memoryLimit: Upper bound for memory growth used by `Memory` to enforce limits.
+    ///   - memoryLimit: Maximum number of bytes this frame's memory may grow to.
     ///   - context: Execution context, such as caller/target addresses and call value.
-    ///   - state: Mutable execution state used by opcodes (e.g., for host interactions).
-    ///   - handler: Hook provider invoked before opcode execution to extend/intercept behavior.
+    ///   - handler: Provides host data, tracks address and storage slot warmth, and runs the pre-execution hook.
     ///   - hardFork: Hard fork ruleset that gates opcode semantics and feature availability.
-    init(data: [UInt8], code: [UInt8], gasLimit: UInt64, memoryLimit: Int, context: Context, state: ExecutionState, handler: InterpreterHandler, hardFork: HardFork) {
-        self.data = data
-        self.code = code
-        self.jumpTable = Self.analyzeJumpTable(code: code)
-        self.context = context
-        self.returnData = ReturnData(buffer: [], length: 0, offset: 0)
-        self.handler = handler
-        self.state = state
-        self.gas = Gas(limit: gasLimit)
-        self.memory = Memory(limit: memoryLimit)
-        self.hardFork = hardFork
-        #if TRACING
-        self.trace = Trace()
-        #endif
+    convenience init(
+        data: [UInt8], code: [UInt8], gasLimit: UInt64, memoryLimit: Int,
+        context: Context, handler: InterpreterHandler, hardFork: HardFork
+    ) {
+        self.init(
+            data: data, code: code, gasLimit: gasLimit, memory: Memory(limit: memoryLimit),
+            context: context, handler: handler, hardFork: hardFork
+        )
     }
 
     /// # Analyze valid jumps
@@ -417,12 +446,29 @@ public final class Machine {
         return self.jumpTable[index]
     }
 
+    /// Resolves a decoded opcode to its evaluator. An unknown byte skips the dispatch table.
+    private static func instruction(for opcode: Opcode?) -> (Opcode, EvalFunction)? {
+        guard let opcode else { return nil }
+        guard let evaluate = instructionsEvalTable[opcode.index] else { return nil }
+        return (opcode, evaluate)
+    }
+
     /// Provide one step for `Machine` execution.
+    /// Starts execution automatically when the machine is `.NotStarted` and does nothing once it has exited.
     /// It will change Machine state.
     /// Especially:
     /// - `PC` - program counter for next execution. It can just incremented or set to jump index. PC range: `0..<self.code.count`. When `step` is completed PC incremented (or changed with jump destitations) for the next step opcode processing.
     /// - `machineStatus` - during evaluation can be changed, for example contain result of `ExitReason`
     func step() {
+        switch self.machineStatus {
+        case .NotStarted:
+            self.machineStatus = .Continue
+        case .Exit:
+            return
+        default:
+            break
+        }
+
         // Ensure that `PC` in code range, otherwise indicate `sTOP` execution.
         if self.pc >= self.code.count {
             self.machineStatus = .Exit(.Success(.Stop))
@@ -441,12 +487,14 @@ public final class Machine {
         }
 
         // Evaluate opcode instruction
-        guard let op = rawOp, let evalFunc = self.instructionsEvalTable[op.index] else {
+        guard let (op, evalFunc) = Self.instruction(for: rawOp) else {
             self.machineStatus = MachineStatus.Exit(ExitReason.Error(ExitError.InvalidOpcode(opcodeNum)))
             return
         }
 
         #if TRACING
+        // Stack preparation by the caller is not part of this instruction's journal.
+        self.stack.clearTraceStack()
         self.trace.beforeEval(self, op)
         #endif
 
@@ -469,16 +517,16 @@ public final class Machine {
 
         #if TRACING
         self.trace.afterEval(self).complete()
+        self.stack.clearTraceStack()
         #endif
     }
 
-    /// Evaluation loop for `Machine` code.
-    /// Return status of evaluation.
+    /// Runs a new or partially executed machine until exit, preserving an existing exit reason.
     func evalLoop() {
-        // Set `MachineStatus` to `Continue` to start evaluation.
-        self.machineStatus = MachineStatus.Continue
-        // Evaluation loop
-        while self.machineStatus == MachineStatus.Continue {
+        if self.machineStatus == .NotStarted {
+            self.machineStatus = .Continue
+        }
+        while self.machineStatus == .Continue {
             self.step()
         }
     }
@@ -590,36 +638,49 @@ public final class Machine {
         return true
     }
 
-    /// Resizes the memory block and records the gas cost for the resizing operation.
+    /// Charges for memory expansion and grows the buffer when allocation is allowed.
     ///
-    /// This function calculates the gas cost associated with resizing the memory using the provided
-    /// offset and size. If the gas cost calculation is successful, it records the cost; otherwise,
-    /// it updates the machine status with the corresponding error and returns false.
+    /// Gas and memory limits apply even when allocation is disabled. Exceeding either limit
+    /// produces `OutOfGas`. A host allocation failure produces `.Fatal(.ReadMemory)`.
     ///
     /// - Parameters:
-    ///   - offset: The starting offset from which the memory should be resized.
-    ///   - size: The new size to which the memory should be resized.
-    /// - Returns: A Boolean value indicating whether the memory was successfully resized and the gas cost recorded.
-    func resizeMemoryAndRecordGas(offset: Int, size: Int) -> Bool {
+    ///   - offset: Starting byte offset, ignored for an empty range.
+    ///   - size: Number of bytes accessed by the instruction.
+    ///   - isAllocationAllowed: Pass `false` only if the instruction will immediately exit the frame
+    ///     with an error. The gasometer can then count words that the buffer does not contain.
+    ///     A later access to those words would skip expansion because they are already charged.
+    /// - Returns: `true` if the gas and limit checks passed and any requested allocation succeeded.
+    ///   With allocation disabled, `true` does not guarantee that the range is accessible.
+    func resizeMemoryAndRecordGas(offset: Int, size: Int, isAllocationAllowed: Bool = true) -> Bool {
+        // Early return if size is zero, as resizing to zero does not incur any gas cost and does not require any memory operation.
+        if size == 0 {
+            return true
+        }
         // Calculate the gas cost for resizing memory.
         let resizeMemoryCost = self.gas.memoryGas.resize(end: offset, length: size)
         switch resizeMemoryCost {
         case .success(let resizeMemory):
-            // If memory gas cost changed - record cost and resize memory itself
+            // Charge for growth even when the instruction will exit before accessing the buffer.
             if case .Resized(let resizeMemoryCost) = resizeMemory {
                 guard self.gasRecordCost(cost: resizeMemoryCost) else {
                     return false
                 }
-                // Attempt to resize the memory block using the specified `offset` and `size`.
-                // Although previous validations ensure that the parameters are correct and prevent common errors,
-                // there remains a impossibility that an unexpected condition causes the resize function to return `false`.
-                // To handle this edge case safely, we perform an additional check on the return value anyway.
-                // If the memory resize `fails`, we update the machine's status to exit with an `OutOfGas` error,
-                // thereby ensuring that the machine stops execution in a controlled manner.
-                //
-                // NOTE: This guard statement is written as a one-line expression to facilitate test coverage,
-                // even though the failure scenario is highly unlikely (for example memory I/O crash).
-                guard self.memory.resize(offset: offset, size: size) else { self.machineStatus = Machine.MachineStatus.Exit(Machine.ExitReason.Error(.OutOfGas)); return false }
+
+                // MemoryGas.resize validated the sum. A whole-word limit also bounds rounding in Memory.resize.
+                guard offset + size <= self.memory.capacityLimit else {
+                    self.machineStatus = .Exit(.Error(.OutOfGas))
+                    return false
+                }
+
+                // RETURNDATACOPY passes isAllocationAllowed = false when the requested source range
+                // exceeds the return data buffer. The destination still incurs the expansion cost,
+                // and OutOfGas must take precedence over OutOfOffset. Once the checks above pass,
+                // skip memory.resize and return true so the opcode can exit with OutOfOffset.
+                // An allocation failure here would otherwise mask that error with Fatal(.ReadMemory).
+                guard !isAllocationAllowed || self.memory.resize(offset: offset, size: size) else {
+                    self.machineStatus = .Exit(.Fatal(.ReadMemory))
+                    return false
+                }
             }
         case .failure(let err):
             self.machineStatus = Machine.MachineStatus.Exit(Machine.ExitReason.Error(err))
@@ -629,14 +690,10 @@ public final class Machine {
         return true
     }
 
-    /// Get `Int` from `U256`. If fails return `nil` and set `Machine` status error to `IntOverflow`.
-    ///
-    /// - Parameters:
-    ///   - value: `U256` for converting
-    /// - Returns: optional `UInt` value
-    func getIntOrFail(_ value: U256) -> Int? {
+    /// Converts a memory offset or length to `Int`, failing with `OutOfGas` if it cannot fit.
+    func getMemoryIntOrFail(_ value: U256) -> Int? {
         guard let intValue = value.getInt else {
-            self.machineStatus = Machine.MachineStatus.Exit(Machine.ExitReason.Error(.IntOverflow))
+            self.machineStatus = Machine.MachineStatus.Exit(Machine.ExitReason.Error(.OutOfGas))
             return nil
         }
         return intValue
