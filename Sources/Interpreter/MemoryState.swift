@@ -269,62 +269,80 @@ public class MemoryState {
         self.codeCache = state.codeCache
     }
 
-    /// Get known account by address. This function is used to retrieve the state of an account by its address.
-    /// It first checks the current state's accounts mapping, and if the account is not found, it recursively checks the
-    /// parent state until it finds the account or reaches the top-level state.
+    /// Returns the nearest journaled account, starting in the current frame.
     public func knownAccount(_ address: H160) -> StateAccount? {
-        if let account = accounts[address] {
-            return account
+        var state: MemoryState? = self
+        while let current = state {
+            if let account = current.accounts[address] {
+                return account
+            }
+            state = current.parent
         }
-        return parent?.knownAccount(address)
+        return nil
     }
 
-    /// Get known storage value by address and key. This function is used to retrieve the value of a storage slot by its address and key.
+    /// Returns the nearest journaled slot value, or `nil` if the backend must supply it.
+    /// A slot written after a reset wins in that frame. The reset hides all older values.
     public func knownStorage(address: H160, key: H256) -> H256? {
-        if let value = storages[address]?[key] {
-            return value
+        var state: MemoryState? = self
+        while let current = state {
+            if let value = current.storages[address]?[key] {
+                return value
+            }
+            if current.accounts[address]?.reset == true {
+                return .ZERO
+            }
+            state = current.parent
         }
-        if accounts[address]?.reset == true {
-            return H256.ZERO
-        }
-        return parent?.knownStorage(address: address, key: key)
+        return nil
     }
 
     /// A reset in any enclosing state makes the transaction's original storage zero.
     private func knownOriginalStorage(_ address: H160) -> H256? {
-        if accounts[address]?.reset == true {
-            return H256.ZERO
+        var state: MemoryState? = self
+        while let current = state {
+            if current.accounts[address]?.reset == true {
+                return .ZERO
+            }
+            state = current.parent
         }
-        return parent?.knownOriginalStorage(address)
+        return nil
     }
 
     /// Check is account address is cold by address.
     public func isCold(_ address: H160) -> Bool {
-        return recursiveIsCold { accessed in accessed.addresses.contains(address) }
+        return isCold { accessed in accessed.addresses.contains(address) }
     }
 
     /// Check is storage slot is cold by address and key.
     public func isStorageCold(address: H160, key: H256) -> Bool {
-        return recursiveIsCold { accessed in
-            accessed.storage.contains(Storage(address: address, index: key))
-        }
+        let slot = Storage(address: address, index: key)
+        return isCold { accessed in accessed.storage.contains(slot) }
     }
 
-    /// Check recursively if account or storage is cold.
-    private func recursiveIsCold(_ f: (Accessed) -> Bool) -> Bool {
-        let localIsAccessed = metadata.accessed.map(f) ?? false
-        if localIsAccessed {
-            return false
+    /// Returns `true` if `wasAccessed` matches no access journal from the current frame up to the root.
+    /// Before Berlin frames keep no journal, so the result is always `true`.
+    private func isCold(_ wasAccessed: (Accessed) -> Bool) -> Bool {
+        var state: MemoryState? = self
+        while let current = state {
+            if current.metadata.accessed.map(wasAccessed) == true {
+                return false
+            }
+            state = current.parent
         }
-        return parent?.recursiveIsCold(f) ?? true
+        return true
     }
 
     /// Check is account address marked as deleted in current or parent state.
     public func isDeleted(_ address: H160) -> Bool {
-        if deletes.contains(address) {
-            return true
+        var state: MemoryState? = self
+        while let current = state {
+            if current.deletes.contains(address) {
+                return true
+            }
+            state = current.parent
         }
-        return parent?.isDeleted(address) ?? false
+        return false
     }
 
     /// Get account by address and cache it.
@@ -389,10 +407,14 @@ public class MemoryState {
 
     /// Check if account was created in this or parent state.
     public func isCreated(_ address: H160) -> Bool {
-        if creates.contains(address) {
-            return true
+        var state: MemoryState? = self
+        while let current = state {
+            if current.creates.contains(address) {
+                return true
+            }
+            state = current.parent
         }
-        return parent?.isCreated(address) ?? false
+        return false
     }
 
     /// Set account code and its hash, computed once here rather than on every read.
@@ -608,12 +630,16 @@ public class MemoryState {
         return knownTStorage(address: address, key: key) ?? .ZERO
     }
 
-    /// Retrieve transient storage value recursively from current or parent states.
+    /// Returns the nearest transient write, including an explicit zero.
     public func knownTStorage(address: H160, key: H256) -> H256? {
-        if let value = tstorages[address]?[key] {
-            return value
+        var state: MemoryState? = self
+        while let current = state {
+            if let value = current.tstorages[address]?[key] {
+                return value
+            }
+            state = current.parent
         }
-        return parent?.knownTStorage(address: address, key: key)
+        return nil
     }
 
     /// Set transient storage value for address and key.
