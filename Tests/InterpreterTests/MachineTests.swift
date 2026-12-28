@@ -235,6 +235,73 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                     #endif
                 }
 
+                it("shares snapshots across JUMPDESTs and equal swaps, preserving both sides of a real swap") {
+                    let prefix = [U256](repeating: .ZERO, count: 1022)
+                    // The operands of SWAP1 differ only in the most significant limb.
+                    let highBit = U256(l0: 0, l1: 0, h0: 0, h1: 1 << 63)
+                    let original = prefix + [.ZERO, highBit]
+                    let swapped = prefix + [highBit, .ZERO]
+                    for fork in HardFork.allCases {
+                        let detail = "fork \(fork)"
+                        let m = TestMachine.machine(opcodes: [.JUMPDEST, .JUMPDEST, .SWAP1, .SWAP2, .STOP], gasLimit: 8, hardFork: fork)
+                        m.trace = Trace(config: config(hidden: false, stackInOut: true), context: .init(address: .ZERO))
+                        for word in original {
+                            m.stackPush(value: word)
+                        }
+                        m.evalLoop()
+
+                        expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                        expect(m.gas.remaining).to(equal(0), description: detail)
+                        expect(m.stack.data).to(equal(swapped), description: detail)
+                        let snapshots = m.trace.data.compactMap { $0.stack?.data }
+                        guard snapshots.count == 5 else {
+                            fail("Expected five stack snapshots on \(fork)")
+                            continue
+                        }
+                        expect(snapshots).to(equal([original, original, swapped, swapped, swapped]), description: detail)
+                        // Equal contents alone would also pass if every step copied all 1024 words.
+                        // Snapshots 0 and 1 follow the JUMPDESTs, 2 follows SWAP1, and 3 follows SWAP2 of equal words.
+                        for index in [0, 2] {
+                            let shared = snapshots[index].withUnsafeBufferPointer { first in
+                                snapshots[index + 1].withUnsafeBufferPointer { first.baseAddress == $0.baseAddress }
+                            }
+                            expect(shared).to(beTrue(), description: "\(detail), snapshot \(index)")
+                        }
+                    }
+                }
+
+                it("journals only the consumed suffix and keeps the remaining stack independent of slot reuse") {
+                    let byte = U256(from: 0xAB)
+                    for fork in HardFork.allCases {
+                        for hidden in [false, true] {
+                            let detail = "fork \(fork), hidden \(hidden)"
+                            let m = TestMachine.machine(opcodes: [.MSTORE8, .DUP1, .STOP], gasLimit: 9, hardFork: fork)
+                            m.trace = Trace(config: config(hidden: hidden, stackInOut: true), context: .init(address: .ZERO))
+                            m.stackPush(value: .MAX)
+                            m.stackPush(value: byte)
+                            m.stackPush(value: .ZERO)
+                            m.evalLoop()
+
+                            expect(m.machineStatus).to(equal(.Exit(.Success(.Stop))), description: detail)
+                            expect(m.gas.remaining).to(equal(0), description: detail)
+                            expect(m.memory.get(offset: 0, size: 1)).to(equal([0xAB]), description: detail)
+                            expect(m.stack.data).to(equal([.MAX, .MAX]), description: detail)
+                            let entries = m.trace.data
+                            expect(entries.map(\.opcode)).to(equal([.MSTORE8, .DUP1, .STOP]), description: detail)
+                            let snapshots = entries.compactMap { $0.stack?.data }
+                            if hidden {
+                                expect(snapshots).to(beEmpty(), description: detail)
+                            } else {
+                                expect(snapshots).to(equal([[.MAX], [.MAX, .MAX], [.MAX, .MAX]]), description: detail)
+                            }
+                            #if TRACE_STACK_INOUT
+                            expect(entries.compactMap(\.stackOut)).to(equal([[.ZERO, byte], [], []]), description: detail)
+                            expect(entries.compactMap(\.stackIn)).to(equal([[], [.MAX], []]), description: detail)
+                            #endif
+                        }
+                    }
+                }
+
                 it("honors explicit hiding and stack journal settings") {
                     let m = TestMachine.machine(opcodes: [.MSTORE8, .STOP], gasLimit: 10)
                     m.stackPush(value: U256(from: 0xAB))

@@ -115,8 +115,9 @@ public class Trace {
         private(set) var depth: Int
         /// Snapshot of the effective memory, since the machine keeps mutating its own `Memory`
         private(set) var memory: [UInt8]?
-        /// Current  `Stack`
-        private(set) var stack: Stack?
+        /// Contents of the current `Stack`, since the machine keeps mutating its own buffer.
+        /// Steps share a snapshot until a stack operation invalidates it.
+        private(set) var stack: Stack.Snapshot?
         /// Current `Gas`
         private(set) var gas: Gas
         /// Traced Gas after calculations
@@ -140,7 +141,8 @@ public class Trace {
             if cfg.hideStack {
                 self.stack = nil
             } else {
-                self.stack = machine.stack
+                // A pop followed by a push of the same word still requires a fresh snapshot.
+                self.stack = machine.stack.snapshot()
             }
             #if TRACE_STACK_INOUT
             self.stackIn = cfg.stackInOut ? machine.stack.traceStackIn : nil
