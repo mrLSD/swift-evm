@@ -26,7 +26,7 @@ public class Memory {
     /// Memory data
     private var buffer: UnsafeMutableRawPointer?
 
-    /// Memory limit
+    /// Memory limit in bytes. A limit requested above `Int.max` is stored as `Int.max`.
     private(set) var limit: Int = 0
 
     /// Largest whole-word capacity that fits within the limit.
@@ -39,10 +39,13 @@ public class Memory {
     ///
     /// This initializer sets up a new instance with a specified memory limit.
     /// The `limit` parameter defines the maximum amount of memory that can be allocated for this instance.
+    /// The buffer is allocated on the first expansion, so the limit only bounds growth. `UInt.max` sets no explicit
+    /// limit: gas, the host's memory and the range of `Int` still bound the size.
     ///
-    /// - Parameter limit: The upper bound for the memory size.
-    init(limit: Int) {
-        self.limit = limit
+    /// - Parameter limit: The upper bound for the memory size in bytes.
+    init(limit: UInt) {
+        // Every capacity is an `Int`, rounding to whole words included, so memory could never use a larger limit.
+        self.limit = Int(clamping: limit)
     }
 
     /// Allocation boundary; overrides must return malloc-compatible storage or nil.

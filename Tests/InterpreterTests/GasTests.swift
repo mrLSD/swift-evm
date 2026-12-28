@@ -159,7 +159,7 @@ final class InterpreterGasSpec: QuickSpec {
 
             context("recordAuthorityRefund(refundedAccounts:)") {
                 it("adds the EIP-7702 credit for each qualifying entry without changing the execution budget") {
-                    let cases: [(count: Int, credit: Int64)] = [(0, 0), (1, 12500), (3, 37500)]
+                    let cases: [(count: UInt64, credit: Int64)] = [(0, 0), (1, 12500), (3, 37500)]
                     for initial: Int64 in [-50, 50] {
                         for item in cases {
                             var gas = Gas(limit: 100000)
@@ -174,6 +174,27 @@ final class InterpreterGasSpec: QuickSpec {
                             expect(gas.limit).to(equal(100000), description: detail)
                         }
                     }
+                }
+
+                it("credits the largest count that fits in Int64 and traps on the next one") {
+                    // 737_869_762_948_382 * 12_500 is 807 below Int64.max. A wrapped larger credit would be negative.
+                    let count: UInt64 = 737_869_762_948_382
+                    var gas = Gas(limit: .max)
+                    gas.recordAuthorityRefund(refundedAccounts: count)
+                    expect(gas.refunded).to(equal(9_223_372_036_854_775_000))
+
+                    expect(captureStandardError {
+                        expect {
+                            var gas = Gas(limit: .max)
+                            gas.recordAuthorityRefund(refundedAccounts: count + 1)
+                        }.to(throwAssertion())
+                    }).to(contain("Not enough bits to represent the passed value"))
+
+                    // This product is a multiple of 2^64 and would wrap to a zero refund.
+                    expect {
+                        var gas = Gas(limit: .max)
+                        gas.recordAuthorityRefund(refundedAccounts: 1 << 62)
+                    }.to(throwAssertion())
                 }
             }
 
@@ -549,44 +570,52 @@ final class InterpreterGasSpec: QuickSpec {
             }
 
             context("costPerWord") {
-                it("success") {
-                    let size = 70
-                    let multiple = 10
-                    let numWord = 3
-                    let expected = UInt64(numWord * multiple)
-                    guard let res = GasCost.costPerWord(size: size, multiple: multiple) else {
-                        fail("Expected non-nil result")
-                        return
+                it("charges the given price for every started word") {
+                    for (size, expected): (Int, UInt64) in [(0, 0), (32, 10), (33, 20), (70, 30)] {
+                        let cost = GasCost.costPerWord(size: size, multiple: 10)
+                        expect(cost).to(equal(expected), description: "size \(size)")
                     }
-                    expect(res).to(equal(expected))
                 }
 
-                it("overflow") {
-                    let size = 70
-                    let multiple = Int.max
+                it("preserves word prices and totals above Int64.max") {
+                    // A single word can cost UInt64.max. Two words can cross the signed boundary even if the price fits.
+                    let cases: [(size: Int, price: UInt64, expected: UInt64)] = [
+                        (32, .max, .max),
+                        (33, 1 << 62, 1 << 63),
+                        (33, UInt64.max / 2, UInt64.max - 1),
+                    ]
+                    for item in cases {
+                        let cost = GasCost.costPerWord(size: item.size, multiple: item.price)
+                        expect(cost).to(equal(item.expected), description: "size \(item.size), price \(item.price)")
+                    }
+                }
 
-                    let res = GasCost.costPerWord(size: size, multiple: multiple)
-                    expect(res).to(beNil())
+                it("traps on overflow instead of wrapping into a smaller charge") {
+                    // Two words at 2^63 gas each cost 2^64, which would wrap to zero.
+                    expect { _ = GasCost.costPerWord(size: 33, multiple: 1 << 63) }.to(throwAssertion())
                 }
             }
 
             context("veryLowCopy") {
-                it("success") {
-                    let size = 33
-                    // VERYLOW + numWords * VERYLOW
-                    let expected: UInt64 = 3 + 2 * 3
-
-                    let res = GasCost.veryLowCopy(size: size)
-                    expect(res).to(equal(expected))
+                it("adds three gas per started word to the base cost") {
+                    for (size, expected): (Int, UInt64) in [(0, 3), (32, 6), (33, 9)] {
+                        let cost = GasCost.veryLowCopy(size: size)
+                        expect(cost).to(equal(expected), description: "size \(size)")
+                    }
                 }
 
-                it("check max size not overflow") {
-                    let size = Int.max
-                    let cost = GasCost.costPerWord(size: size, multiple: 3)!
-                    let expected: UInt64 = 3 + UInt64(cost)
+                it("prices the maximum representable size exactly") {
+                    let words = UInt64(Int.max) / 32 + 1
+                    let cost = GasCost.veryLowCopy(size: Int.max)
+                    expect(cost).to(equal(3 + 3 * words))
+                }
+            }
 
-                    let res = GasCost.veryLowCopy(size: size)
-                    expect(res).to(equal(expected))
+            context("keccak256Cost") {
+                it("prices the maximum representable size exactly") {
+                    let words = UInt64(Int.max) / 32 + 1
+                    let cost = GasCost.keccak256Cost(size: Int.max)
+                    expect(cost).to(equal(30 + 6 * words))
                 }
             }
 

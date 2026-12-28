@@ -101,7 +101,7 @@ final class InterpreterMachineTestsSpec: QuickSpec {
                 it("rejects every memory access whose rounded capacity exceeds the limit") {
                     let opcodes: [Opcode] = [.MLOAD, .MSTORE, .MSTORE8, .SHA3, .RETURN, .REVERT, .LOG0, .LOG4, .CODECOPY, .CALLDATACOPY]
                     for opcode in opcodes {
-                        for limit in [0, 1, 31, 32, 33, 63] {
+                        for limit: UInt in [0, 1, 31, 32, 33, 63] {
                             let m = TestMachine.machine(opcodes: [opcode], gasLimit: 10_000_000, memoryLimit: limit)
                             if opcode == .LOG4 {
                                 for topic in 1 ... 4 { m.stackPush(value: U256(from: UInt64(topic))) }
@@ -580,12 +580,12 @@ final class InterpreterMachineTestsSpec: QuickSpec {
             }
 
             it("rejects memory limits and gas failures before attempting allocation") {
-                let cases: [(limit: Int, gas: UInt64, offset: Int, size: Int)] = [
+                let cases: [(limit: UInt, gas: UInt64, offset: Int, size: Int)] = [
                     (0, 100, 0, 1),
                     (33, 100, 32, 1),
-                    (Int.max, 5, 32, 32),
-                    (Int.max, UInt64.max, Int.max, 1),
-                    (Int.max, UInt64.max, Int.max - 1, 1),
+                    (.max, 5, 32, 32),
+                    (.max, UInt64.max, Int.max, 1),
+                    (.max, UInt64.max, Int.max - 1, 1),
                 ]
                 for testCase in cases {
                     let memory = FailingAllocationMemory(limit: testCase.limit)
