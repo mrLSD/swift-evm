@@ -183,17 +183,15 @@ struct Stack {
         return .success(())
     }
 
-    /// Safely consumes the specified number of elements from the top of the stack without returning them.
-    /// The removal count is clamped to the current stack size to prevent out-of-bounds runtime crashes.
+    /// Removes exactly `count` items after the opcode has verified the stack depth.
     @inline(__always)
     mutating func consume(count: Int) {
-        assert(count >= 0 && count <= self.data.count, "Stack underflow")
-
-        let safeCount = max(0, min(count, data.count))
+        precondition(count >= 0, "Stack consumption count must be nonnegative.")
+        precondition(count <= self.data.count, "Stack underflow")
         #if TRACING && TRACE_STACK_INOUT
-            self.traceStackOut.append(contentsOf: self.data.suffix(safeCount).reversed())
+            self.traceStackOut.append(contentsOf: self.data.suffix(count).reversed())
         #endif
-        self.data.removeLast(safeCount)
+        self.data.removeLast(count)
     }
 
     #if TRACING
