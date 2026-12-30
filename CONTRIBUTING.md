@@ -6,9 +6,13 @@ change. For example, use `MCopySpec` to focus on memory copies.
 
 ```sh
 swift build
-swift test --filter MCopySpec
+xcodebuild test -scheme SwiftEVM-Package -destination platform=macOS -only-testing:InterpreterTests/MCopySpec
 swift test --enable-code-coverage
 ```
+
+The second command runs one spec. A mistyped name runs nothing and still
+succeeds, so check the number of executed tests. Do not use
+`swift test --filter`: it runs none of the Quick examples and succeeds too.
 
 Run the full suite in debug. Some examples check the messages produced by
 failed preconditions, which release builds omit. For a shorter test log,
@@ -31,8 +35,8 @@ For a regression, show that the new example fails on the old code.
   the affected operations in a release build. Include the workload, toolchain
   and before-and-after results with performance claims.
 
-Cover all implemented behavior. Inspect executable lines and regions in
-`Sources` for every affected configuration. The
+Cover all implemented behavior of the libraries. Inspect their executable
+lines and regions in `Sources` for every affected configuration. The
 [Codecov configuration](.codecov.yml) sets both patch and project coverage
 targets to 100% and excludes `Tests`. Swift does not emit branch counts for
 this project, so exercise each outcome explicitly.
@@ -134,6 +138,58 @@ EVM_KECCAK_EXTREMELY_LONG_KAT=1 xcrun xctest \
   -XCTest EVMCryptoTests.Keccak256OneGiBSpec "$bundle"
 ```
 
+## Running the Ethereum fixtures
+
+`EvmTestsRunner` reads these suites:
+
+- `GeneralStateTests`, `LegacyTests/Cancun/GeneralStateTests` and
+  `LegacyTests/Constantinople/VMTests` of
+  [ethereum/tests v17.0](https://github.com/ethereum/tests/tree/v17.0)
+- `state_tests` of
+  [execution-specs tests@v20.0.2](https://github.com/ethereum/execution-specs/releases/tag/tests%40v20.0.2)
+
+The runner decodes fixtures and counts selected cases. It does not execute
+EVM code yet. State tests count each transaction variant from Istanbul
+onwards. Each VM test counts once and has no fork. A run that selects no
+case fails.
+
+For the legacy suites, run `git submodule update --init LegacyTests` in
+the v17.0 checkout first.
+
+```sh
+swift run -c release EvmTestsRunner state path/to/GeneralStateTests
+swift run -c release EvmTestsRunner state -v --spec Cancun --test-name add11 path/to/GeneralStateTests/stExample
+swift run -c release EvmTestsRunner vm path/to/LegacyTests/Constantinople/VMTests
+```
+
+A path is a JSON file or a directory. The runner skips excluded paths
+before opening files. It decodes each remaining file before filtering
+its cases. Every State variant must refer to existing entries
+in the transaction's data, gas limit and value arrays. Fork aliases keep
+their own variants. Conflicting spellings of an account or storage key
+are rejected.
+
+Unknown fields are rejected in block environments, post entries, accounts,
+receipts, receipt logs, VM execution inputs and State `_info`. VM fixtures
+ignore `_info`. Transaction and index objects allow extra fields.
+`JSONDecoder` hides two mistakes. It keeps only the first of two equal
+names in one object, even if they differ in Unicode normalization, and it
+rounds an index such as `0.99999999999999999`.
+
+An error stops the run and names the file. A decoding error also names the
+test and the field, unless `JSONDecoder` rejects the JSON text itself. On
+macOS the message then adds the cause, such as the line and the column.
+
+`--enable-slow-tests` includes the slow State cases. The other exclusions
+in [SkippedCases](Sources/EvmTestsRunner/SkippedCases.swift) still apply.
+`EvmTestsRunner help state` lists the other options.
+
+The runner has no unit tests and does not count towards coverage. CI runs it
+on these suites, including the slow State cases, and checks the number of
+visited cases. Update the totals in the [workflow](.github/workflows/swift.yaml)
+together with the fixture versions or the skipped cases. CI builds a change
+of the runner only on Linux, so build it on macOS before you push.
+
 ## How CI selects checks
 
 The [Swift workflow](.github/workflows/swift.yaml) compares the head of a PR
@@ -148,9 +204,10 @@ crypto tests in all six configurations.
 
 | Changed files | Checks |
 | --- | --- |
-| `Sources/Interpreter/` | CryptoSwift, lint and Linux |
+| `Sources/EvmTestsRunner/` | Fixtures only |
+| `Sources/Interpreter/` | CryptoSwift, lint, Linux and the fixtures |
 | `Tests/InterpreterTests/`, `Tests/PrimitiveTypesTests/` | CryptoSwift and lint |
-| `Sources/EVMCrypto/`, `Sources/PrimitiveTypes/`, package manifest or lockfile | Both backends, lint, Linux and the one-GiB vector |
+| `Sources/EVMCrypto/`, `Sources/PrimitiveTypes/`, package manifest or lockfile | Both backends, lint, Linux, the fixtures and the one-GiB vector |
 | `Tests/EVMCryptoTests/` including fixtures | Both backends, lint and the one-GiB vector |
 | `.github/ci/test-macos.swift` | Both backends and lint |
 | `.codecov.yml` | Both backends |
@@ -163,9 +220,14 @@ builds all three library products in debug and release with Glibc and runs
 the debug executable. The same job builds and runs a debug client with
 Musl and builds SwiftEVM with TinyKeccak and all tracing traits.
 
+The fixtures job builds the runner in release on Linux and runs it. When
+the general lint job is skipped, the fixtures job also checks conditions
+and style in `Sources/EvmTestsRunner`.
+
 An edit confined to one workflow job selects that job. The one-GiB job
 also requires the macOS tests. Changes to shared settings, `Detect changes`
 or `Verify CI results` select all checks, as do unknown paths and unavailable
-diffs. Linux jobs have a ten-minute timeout. macOS jobs use the GitHub
-Actions default. Branch protection can require `Verify CI results`, which checks
-that each selected job succeeded and each unselected job was skipped.
+diffs. Linux jobs have a ten-minute timeout, except the fixtures job. It
+and the macOS jobs use the GitHub Actions default. Branch protection can
+require `Verify CI results`, which checks that each selected job succeeded
+and each unselected job was skipped.

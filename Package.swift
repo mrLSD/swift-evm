@@ -56,7 +56,8 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/krzyzanowskim/CryptoSwift.git", from: "1.9.0"),
         .package(url: "https://github.com/Quick/Quick.git", from: "7.0.0"),
-        .package(url: "https://github.com/Quick/Nimble.git", from: "13.0.0")
+        .package(url: "https://github.com/Quick/Nimble.git", from: "13.0.0"),
+        .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0")
     ],
     targets: [
         .target(
@@ -71,6 +72,15 @@ let package = Package(
         ),
         .target(
             name: "PrimitiveTypes"),
+        // A development tool without unit tests: CI runs it on the Ethereum fixtures.
+        .executableTarget(
+            name: "EvmTestsRunner",
+            dependencies: [
+                "Interpreter",
+                "PrimitiveTypes",
+                .product(name: "ArgumentParser", package: "swift-argument-parser")
+            ]
+        ),
         .testTarget(
             name: "InterpreterTests",
             dependencies: ["Interpreter", "PrimitiveTypes", "Quick", "Nimble"],
