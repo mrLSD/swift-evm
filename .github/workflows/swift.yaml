@@ -27,8 +27,8 @@ jobs:
       crypto_tests: ${{ steps.paths.outputs.crypto_tests }}
       lint: ${{ steps.paths.outputs.lint }}
       linux: ${{ steps.paths.outputs.linux }}
+      evm_tests: ${{ steps.paths.outputs.evm_tests }}
       kat: ${{ steps.paths.outputs.kat }}
-      spec: ${{ steps.paths.outputs.spec }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -40,7 +40,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
-          select_all() { build=true; linux=true; lint=true; crypto_tests=true; kat=true; spec=true; }
+          select_all() { build=true; linux=true; lint=true; evm_tests=true; crypto_tests=true; kat=true; }
           # Prefixes each workflow line with its job, or with "workflow" outside the jobs.
           label_jobs() {
             awk '/^[^ #]/ { job = "workflow" } /^jobs:/ { jobs = 1 }
@@ -58,17 +58,17 @@ jobs:
             build=false
             linux=false
             lint=false
+            evm_tests=false
             crypto_tests=false
             kat=false
-            spec=false
             while IFS= read -r -d '' path; do
               case "$path" in
                 .swiftlint.yml|.swiftformat|.github/ci/check-swift-conditions.swift) lint=true ;;
                 README.md|CONTRIBUTING.md|CHANGELOG.md|TODO.md|LICENSE|docs/*|.github/logo*.png|.coderabbit.yaml|.spi.yml|.gitignore) ;;
                 Tests/InterpreterTests/*|Tests/PrimitiveTypesTests/*) build=true; lint=true ;;
-                Sources/Interpreter/*) build=true; linux=true; lint=true; spec=true ;;
-                Sources/EthereumSpecTests/*) build=true; linux=true; lint=true; spec=true ;;
-                Tests/EthereumSpecTestsTests/*) build=true; lint=true ;;
+                Sources/Interpreter/*) build=true; linux=true; lint=true; evm_tests=true ;;
+                # The job of the runner also lints it.
+                Sources/EvmTestsRunner/*) evm_tests=true ;;
                 .github/ci/consumer/*) linux=true; lint=true ;;
                 .codecov.yml) build=true; crypto_tests=true ;;
                 .github/ci/test-macos.swift) build=true; lint=true; crypto_tests=true ;;
@@ -80,7 +80,7 @@ jobs:
                     case "$job" in
                       lint) lint=true ;;
                       linux) linux=true ;;
-                      ethereum-spec-tests) spec=true ;;
+                      evm_tests) evm_tests=true ;;
                       build) build=true; crypto_tests=true ;;
                       # The Keccak job starts only after a successful build.
                       keccak) build=true; crypto_tests=true; kat=true ;;
@@ -93,8 +93,7 @@ jobs:
             done < "$RUNNER_TEMP/paths"
           fi
           printf 'build=%s\nlint=%s\nkat=%s\nlinux=%s\n' "$build" "$lint" "$kat" "$linux" >> "$GITHUB_OUTPUT"
-          echo "spec=$spec" >> "$GITHUB_OUTPUT"
-          echo "crypto_tests=$crypto_tests" >> "$GITHUB_OUTPUT"
+          printf 'crypto_tests=%s\nevm_tests=%s\n' "$crypto_tests" "$evm_tests" >> "$GITHUB_OUTPUT"
 
   lint:
     name: Lint Swift
@@ -149,6 +148,64 @@ jobs:
           "$(swift build -c debug --swift-sdk x86_64-swift-linux-musl --show-bin-path)/Consumer"
       - name: Build TinyKeccak with full tracing
         run: swift build -c debug --enable-all-traits
+
+  evm_tests:
+    name: Run EvmTestsRunner
+    needs: changes
+    if: needs.changes.outputs.evm_tests == 'true'
+    runs-on: ubuntu-latest
+    container: swift:6.2.4-noble@sha256:27e5cc21c07d96c69772d5ac5051c96fbb5c0ea4732ffcc598f173d8a29e4670
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check Swift conditions
+        if: needs.changes.outputs.lint != 'true'
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          resources=$(swift -print-target-info | sed -n 's/^ *"runtimeResourcePath": "\(.*\)"/\1/p')
+          host="${resources:?Cannot locate Swift toolchain resources}/host"
+          git ls-files -z -- 'Sources/EvmTestsRunner/*.swift' |
+            xargs -0 swift -I "$host" -L "$host" -lSwiftParser -lSwiftSyntax .github/ci/check-swift-conditions.swift
+      - name: SwiftLint
+        if: needs.changes.outputs.lint != 'true'
+        uses: docker://ghcr.io/realm/swiftlint@sha256:f47e083201e47a136cda5ae847595bfe00226c444ca226fa74fa5dc648a9b057 # 0.65.1
+        with:
+          args: lint --strict --no-cache Sources/EvmTestsRunner
+      - name: Build EvmTestsRunner
+        run: swift build -c release --product EvmTestsRunner
+
+      - name: Checkout ethereum/tests
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ethereum/tests
+          ref: 81862e4848585a438d64f911a19b3825f0f4cd95 # v17.0
+          submodules: true
+          path: ethtests
+          persist-credentials: false
+      - name: Download the execution-specs fixtures
+        env:
+          # tests@v20.0.2 has the forks up to Osaka.
+          FIXTURES_URL: https://github.com/ethereum/execution-specs/releases/download/tests%40v20.0.2/fixtures.tar.gz
+          FIXTURES_CHECKSUM: 1280540950a4c3470a421416b6f35458a9b635827265c29e5aef1ae839ae1788
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl
+          curl -fsSL --retry 3 "$FIXTURES_URL" -o fixtures.tar.gz
+          echo "$FIXTURES_CHECKSUM  fixtures.tar.gz" | sha256sum -c
+          tar -xzf fixtures.tar.gz fixtures/state_tests
+      - name: Run the fixtures
+        run: |
+          bin=$(swift build -c release --show-bin-path)
+          # Usage: run TOTAL ARGUMENTS. Check the number of cases selected from each suite.
+          run() {
+            "$bin/EvmTestsRunner" "${@:2}" | tee run.log
+            grep -qx "TOTAL: $1" run.log || { echo "::error::Expected TOTAL: $1"; exit 1; }
+          }
+          run 37882 state --enable-slow-tests ethtests/GeneralStateTests
+          run 106870 state --enable-slow-tests ethtests/LegacyTests/Cancun/GeneralStateTests
+          run 55468 state --enable-slow-tests fixtures/state_tests
+          run 609 vm ethtests/LegacyTests/Constantinople/VMTests
 
   build:
     name: Test macOS - ${{ matrix.backend }}
@@ -242,66 +299,9 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/keccak.log"
           grep -E "^Test Case '.*Keccak256OneGiBSpec .*matches ExtremelyLongMsgKAT_256 for one GiB.* passed" "$RUNNER_TEMP/keccak.log"
 
-  ethereum-spec-tests:
-    name: Run Ethereum fixtures
-    needs: changes
-    if: needs.changes.outputs.spec == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    container: swift:6.2.4-noble@sha256:27e5cc21c07d96c69772d5ac5051c96fbb5c0ea4732ffcc598f173d8a29e4670
-    env:
-      ETHTESTS_VERSION: v17.0
-      ETHEREUM_SPEC_TESTS_URL: https://github.com/ethereum/execution-spec-tests/releases/download/v5.4.0/fixtures_stable.tar.gz
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Checkout ethereum/tests
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-          repository: ethereum/tests
-          path: ethtests
-          ref: ${{ env.ETHTESTS_VERSION }}
-          submodules: recursive
-          fetch-depth: 1
-
-      - name: Download Ethereum spec tests fixtures
-        run: |
-          curl -fL "${{ env.ETHEREUM_SPEC_TESTS_URL }}" -o ethereum-spec-tests.tar.gz
-          mkdir ethereum-spec-tests
-          tar -xzf ethereum-spec-tests.tar.gz -C ethereum-spec-tests
-
-      - name: Build EthereumSpecTests (release)
-        run: swift build -c release --product EthereumSpecTests
-
-      - name: Run Ethereum state tests
-        run: |
-          .build/release/EthereumSpecTests state --enable-slow-tests -f \
-            ethtests/GeneralStateTests/ \
-            ethtests/LegacyTests/Cancun/GeneralStateTests/ \
-            ethereum-spec-tests/fixtures/state_tests/
-
-      - name: Run Ethereum vm tests
-        run: |
-          .build/release/EthereumSpecTests vm --enable-slow-tests -f \
-            ethtests/LegacyTests/Constantinople/VMTests/vmArithmeticTest \
-            ethtests/LegacyTests/Constantinople/VMTests/vmBitwiseLogicOperation \
-            ethtests/LegacyTests/Constantinople/VMTests/vmBlockInfoTest \
-            ethtests/LegacyTests/Constantinople/VMTests/vmEnvironmentalInfo \
-            ethtests/LegacyTests/Constantinople/VMTests/vmIOandFlowOperations \
-            ethtests/LegacyTests/Constantinople/VMTests/vmLogTest \
-            ethtests/LegacyTests/Constantinople/VMTests/vmPerformance \
-            ethtests/LegacyTests/Constantinople/VMTests/vmPushDupSwapTest \
-            ethtests/LegacyTests/Constantinople/VMTests/vmRandomTest \
-            ethtests/LegacyTests/Constantinople/VMTests/vmSha3Test \
-            ethtests/LegacyTests/Constantinople/VMTests/vmSystemOperations \
-            ethtests/LegacyTests/Constantinople/VMTests/vmTests
-
   result:
     name: Verify CI results
-    needs: [changes, lint, linux, build, keccak, ethereum-spec-tests]
+    needs: [changes, lint, linux, evm_tests, build, keccak]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -316,7 +316,7 @@ jobs:
             .changes.result == "success" and
             .lint.result   == expected($want.lint) and
             .linux.result  == expected($want.linux) and
+            .evm_tests.result == expected($want.evm_tests) and
             .build.result  == expected($want.build) and
-            .keccak.result == expected($want.kat) and
-            .["ethereum-spec-tests"].result == expected($want.spec)
+            .keccak.result == expected($want.kat)
           ' <<< "$RESULTS"

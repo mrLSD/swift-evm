@@ -37,10 +37,6 @@ let package = Package(
         .library(
             name: "PrimitiveTypes",
             targets: ["PrimitiveTypes"]
-        ),
-        .executable(
-            name: "EthereumSpecTests",
-            targets: ["EthereumSpecTests"]
         )
     ],
     traits: [
@@ -76,10 +72,10 @@ let package = Package(
         ),
         .target(
             name: "PrimitiveTypes"),
+        // A development tool without unit tests: CI runs it on the Ethereum fixtures.
         .executableTarget(
-            name: "EthereumSpecTests",
+            name: "EvmTestsRunner",
             dependencies: [
-                "CryptoSwift",
                 "Interpreter",
                 "PrimitiveTypes",
                 .product(name: "ArgumentParser", package: "swift-argument-parser")
@@ -99,11 +95,6 @@ let package = Package(
         .testTarget(
             name: "PrimitiveTypesTests",
             dependencies: ["PrimitiveTypes", "Quick", "Nimble"]
-        ),
-        .testTarget(
-            name: "EthereumSpecTestsTests",
-            dependencies: ["EthereumSpecTests", "Quick", "Nimble"],
-            resources: [.copy("Fixtures")]
         )
     ]
 )

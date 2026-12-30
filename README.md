@@ -150,8 +150,8 @@ Each `Trace…` trait enables `Tracing`. SwiftPM combines the traits requested b
 
 ## Contributing
 
-We welcome contributions from EVM experts and systems engineers. Every change needs **100% test coverage** and a clean
-SwiftLint run. See [CONTRIBUTING.md](CONTRIBUTING.md) for tests, formatting, and CI, and the [changelog](CHANGELOG.md) for releases.
+We welcome contributions from EVM experts and systems engineers. Every library change needs **100% test coverage** and a
+clean SwiftLint run. See [CONTRIBUTING.md](CONTRIBUTING.md) for tests, formatting, and CI, and the [changelog](CHANGELOG.md) for releases.
 
 ---
 
