@@ -11,7 +11,8 @@ struct Receipt: Decodable {
     /// The names without a property are not verified. `postState` replaces the status before Byzantium,
     /// and the others repeat data of the test.
     enum CodingKeys: String, CodingKey {
-        case status, postState, cumulativeGasUsed, logs, bloom, rlp, transactionHash, type
+        case status, postState, cumulativeGasUsed, logs, bloom, rlp, transactionHash
+        case txType = "type"
     }
 
     init(from decoder: any Decoder) throws {
@@ -20,7 +21,7 @@ struct Receipt: Decodable {
         cumulativeGasUsed = try fields.decode(u64FromHexStr, forKey: .cumulativeGasUsed)
         logs = try fields.decode([ReceiptLog].self, forKey: .logs)
 
-        for derived in [CodingKeys.bloom, .rlp, .transactionHash, .type] {
+        for derived in [CodingKeys.bloom, .rlp, .transactionHash, .txType] {
             _ = try fields.decode(IgnoredField.self, forKey: derived)
         }
     }

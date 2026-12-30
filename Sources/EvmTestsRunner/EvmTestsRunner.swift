@@ -75,8 +75,8 @@ struct VmCommand: ParsableCommand {
     @OptionGroup var common: CommonOptions
 
     func run() throws {
-        let output = VerboseOutput(verbose: common.verbose, verboseFailed: common.verboseFailed)
-        try FixtureRunner(verboseOutput: output, runTest: VmRunner.test).run(common.paths)
+        let verboseOutput = VerboseOutput(verbose: common.verbose, verboseFailed: common.verboseFailed)
+        try FixtureRunner(verboseOutput: verboseOutput, runTest: VmRunner.testRun).run(common.paths)
     }
 }
 
@@ -123,7 +123,7 @@ struct StateCommand: ParsableCommand {
     }
 
     func run() throws {
-        let output = VerboseOutput(
+        let verboseOutput = VerboseOutput(
             verbose: common.verbose,
             verboseFailed: common.verboseFailed,
             veryVerbose: veryVerbose,
@@ -132,11 +132,11 @@ struct StateCommand: ParsableCommand {
             dumpTransactions: dumpSuccessfulTx
         )
         try FixtureRunner(
-            verboseOutput: output,
+            verboseOutput: verboseOutput,
             spec: spec,
             testName: testName,
             skippedCases: SkippedCases(enableSlowTests: enableSlowTests),
-            runTest: StateRunner.test
+            runTest: StateRunner.testRun
         ).run(common.paths)
     }
 }

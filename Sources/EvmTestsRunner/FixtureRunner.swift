@@ -18,33 +18,42 @@ struct FixtureRunner<TestCase: Decodable> {
 
     /// Runs the fixtures at `paths` and prints the totals. Throws if a test has failed or none was selected.
     func run(_ paths: [String]) throws {
-        var result = TestExecutionResult()
-        for path in paths {
-            try run(path, &result)
+        var testsResult = TestExecutionResult()
+        for srcPath in paths {
+            // A relative path such as "." can omit the parent directory named in an exclusion.
+            // Resolve each input once for matching, keeping the original path for I/O and diagnostics.
+            let absolutePath = URL(fileURLWithPath: srcPath).standardizedFileURL.path
+            try run(srcPath, absolutePath: absolutePath, &testsResult)
         }
 
-        print("\nTOTAL: \(result.total)")
-        print("FAILED: \(result.failed)\n")
+        print("\nTOTAL: \(testsResult.total)")
+        print("FAILED: \(testsResult.failed)\n")
         // A mistyped filter or fork must not look like a successful run.
-        if result.total == 0 {
+        if testsResult.total == 0 {
             throw RunnerError(description: "no tests selected")
         }
-        if result.failed != 0 {
-            throw RunnerError(description: "tests failed: \(result.failed)")
+        if testsResult.failed != 0 {
+            throw RunnerError(description: "tests failed: \(testsResult.failed)")
         }
     }
 
     /// Runs a file or a directory. Errors name the whole path, of which Foundation reports only the last component.
-    private func run(_ path: String, _ result: inout TestExecutionResult) throws {
+    private func run(_ path: String, absolutePath: String, _ testsResult: inout TestExecutionResult) throws {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else {
             throw RunnerError(description: "data source does not exist: \(path)")
         }
+        if skippedCases.contains(absolutePath) {
+            if isDirectory.boolValue || verboseOutput.verbose {
+                print("Skipping the test case \(path)")
+            }
+            return
+        }
         do {
             if isDirectory.boolValue {
-                try runDirectory(path, &result)
+                try runTestForDir(path, absolutePath: absolutePath, &testsResult)
             } else {
-                try runFile(path, &result)
+                try runTestForFile(path, &testsResult)
             }
         } catch let error as RunnerError {
             // An entry of this directory has already named its own path.
@@ -57,36 +66,26 @@ struct FixtureRunner<TestCase: Decodable> {
     }
 
     /// Runs everything in a directory except hidden entries, in the order of names.
-    private func runDirectory(_ path: String, _ result: inout TestExecutionResult) throws {
-        if skippedCases.contains(path) {
-            print("Skipping the test case \(path)")
-            return
-        }
+    private func runTestForDir(_ path: String, absolutePath: String, _ testsResult: inout TestExecutionResult) throws {
         let directory = path.hasSuffix("/") ? path : path + "/"
         for name in try FileManager.default.contentsOfDirectory(atPath: path).sorted() where !name.hasPrefix(".") {
-            try run(directory + name, &result)
+            try run(directory + name, absolutePath: absolutePath + "/" + name, &testsResult)
         }
     }
 
     /// Runs the test cases of a file in the order of names.
-    private func runFile(_ path: String, _ result: inout TestExecutionResult) throws {
-        if skippedCases.contains(path) {
-            if verboseOutput.verbose {
-                print("Skipping the test case \(path)")
-            }
-            return
-        }
+    private func runTestForFile(_ path: String, _ testsResult: inout TestExecutionResult) throws {
         if verboseOutput.verbose {
             print("RUN for: \(shortTestFileName(path))")
         }
 
         let data = try Data(contentsOf: URL(fileURLWithPath: path))
-        let tests = try JSONDecoder().decode(OrderedObject<TestCase>.self, from: data)
-        for (name, testCase) in tests.members where isSelected(name) {
-            let config = TestConfig(verboseOutput: verboseOutput, spec: spec, fileName: path, name: name)
-            let testResult = runTest(config, testCase)
+        let testSuite = try JSONDecoder().decode(OrderedObject<TestCase>.self, from: data)
+        for (name, testCase) in testSuite.members where isSelected(name) {
+            let testConfig = TestConfig(verboseOutput: verboseOutput, spec: spec, fileName: path, name: name)
+            let testResult = runTest(testConfig, testCase)
             report(testResult, path)
-            result.merge(testResult)
+            testsResult.merge(testResult)
         }
     }
 
@@ -98,17 +97,17 @@ struct FixtureRunner<TestCase: Decodable> {
         return testName.isEmpty || name.range(of: testName, options: .literal) != nil
     }
 
-    private func report(_ result: TestExecutionResult, _ path: String) {
-        if result.failed > 0 {
+    private func report(_ testResult: TestExecutionResult, _ path: String) {
+        if testResult.failed > 0 {
             if !verboseOutput.verbose && verboseOutput.verboseFailed {
                 print("RUN for: \(shortTestFileName(path))")
             }
             if verboseOutput.verbose || verboseOutput.verboseFailed {
-                print("Tests count:\t\(result.total)")
-                print("Failed:\t\t\(result.failed) - \(shortTestFileName(path))\n")
+                print("Tests count:\t\(testResult.total)")
+                print("Failed:\t\t\(testResult.failed) - \(shortTestFileName(path))\n")
             }
         } else if verboseOutput.verbose {
-            print("Tests count: \(result.total)\n")
+            print("Tests count: \(testResult.total)\n")
         }
     }
 

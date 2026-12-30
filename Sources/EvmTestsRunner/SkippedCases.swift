@@ -39,10 +39,9 @@ struct SkippedCases {
         self.init(cases: enableSlowTests ? Self.always : Self.always + Self.slow)
     }
 
-    /// Checks whether consecutive components of `path`, without its extension, form a skipped case.
-    func contains(_ path: String) -> Bool {
-        let components = NSString(string: path).deletingPathExtension.split(separator: "/").filter { $0 != "." }
-        let normalizedPath = "/\(components.joined(separator: "/"))/"
-        return cases.contains { normalizedPath.contains("/\($0)/") }
+    /// Matches whole components of a standardized absolute path, ignoring the file extension.
+    func contains(_ absolutePath: String) -> Bool {
+        let path = NSString(string: absolutePath).deletingPathExtension + "/"
+        return cases.contains { path.contains("/\($0)/") }
     }
 }

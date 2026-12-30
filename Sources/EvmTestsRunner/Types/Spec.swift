@@ -51,9 +51,9 @@ enum Spec: Comparable {
     ]
 
     /// Returns the fork with this fixture name.
-    static func fromStr(_ name: String) throws -> Spec {
-        guard let spec = names[name] else {
-            throw InvalidValue(reason: "Unknown Spec value: \(name)")
+    static func fromStr(_ value: String) throws -> Spec {
+        guard let spec = names[value] else {
+            throw InvalidValue(reason: "Unknown Spec value: \(value)")
         }
         return spec
     }
